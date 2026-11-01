@@ -18,7 +18,7 @@ import java.nio.file.Paths;
 import java.util.Optional;
 
 /**
- * 运行时热配置加载器（014-data-06 方案 D8）。
+ * 运行时热配置加载器。
  *
  * <p>读取 {@code datafrog.runtime.config-file} 指向的 JSON 文件（NacosConfigBridge
  * 把 Nacos 订阅 datafrog-runtime.json 写盘到这个路径），解析成 {@link DatafrogRuntimeConfig}

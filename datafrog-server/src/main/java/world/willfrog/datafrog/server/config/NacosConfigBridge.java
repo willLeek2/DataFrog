@@ -50,7 +50,7 @@ import java.util.concurrent.Executor;
  * <p>本地缓存路径在有 {@code AF_LANE_TRAFFIC_SCOPE_ID} 时会给文件名加上范围前缀
  * （见 {@link NacosLocalCachePaths}），避免主环境和泳道挂同一宿主目录时互相覆盖。</p>
  *
- * <p>014-data-06 自 alphafrog common 模块同名类复制（多项目约定：先复制、不急着公共化），
+ * <p>自 alphafrog common 模块同名类复制（多项目约定：先复制、暂不公共化），
  * 适配点如下，其余行为与原版一致：</p>
  * <ul>
  *   <li>属性前缀 alphafrog.config.nacos 改为 datafrog.config.nacos，组名默认值改为

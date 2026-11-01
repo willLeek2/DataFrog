@@ -7,8 +7,8 @@ import org.springframework.stereotype.Component;
  * 可见性骨架：当前唯一规则是数据对象 owner 与当前 userId 完全相等才可见。
  *
  * 这是骨架而非终态：PRIVATE 与 OWNER_VISIBLE 两档的确切语义差异、
- * source_type=SYSTEM（系统生产）的对象是否全员可见，还在等 frog 拍板；
- * 拍板出处编号 1df57f50。拍板后在本类扩展档位语义即可：列表过滤、详情、导出、
+ * source_type=SYSTEM（系统生产）的对象是否全员可见，语义尚未定稿；
+ * 语义确定后在本类扩展档位判定即可：列表过滤、详情、导出、
  * 删除、下载都走这里，调用方不用动。
  */
 @Component

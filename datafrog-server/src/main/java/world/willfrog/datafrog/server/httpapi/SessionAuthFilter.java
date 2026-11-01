@@ -14,7 +14,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 
 /**
- * 登录态过滤器（014-data-06）：拦 /api/data-platform/v1/** 的全部请求。
+ * 登录态过滤器：拦 /api/data-platform/v1/** 的全部请求。
  *
  * 取 token 的口径与主仓库 frontend 的 JwtAuthFilter 对齐：优先
  * Authorization: Bearer &lt;token&gt; 头，其次 ?token= 查询参数，不读 cookie。
@@ -23,7 +23,7 @@ import java.io.IOException;
  * 控制器因此可以假定前缀内的请求必然带着登录态。
  *
  * 过滤器按路径前缀生效：03/04/05 将来的端点落在同一前缀下即自动被覆盖，
- * 本轮不为它们建控制器，也无需改这里。
+ * 这些端点不在此建控制器，这里无需调整。
  */
 @Component
 public class SessionAuthFilter extends OncePerRequestFilter {

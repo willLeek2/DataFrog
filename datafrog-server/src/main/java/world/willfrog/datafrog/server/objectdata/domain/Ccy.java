@@ -1,6 +1,6 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 币种（规范篇第 7、14 节）：跨市场数据对象的金额字段必须声明。 */
+/** 币种：跨市场数据对象的金额字段必须声明。 */
 public enum Ccy {
     CNY("CNY"),
     HKD("HKD"),

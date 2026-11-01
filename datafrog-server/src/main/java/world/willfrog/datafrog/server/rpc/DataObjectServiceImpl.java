@@ -57,7 +57,7 @@ import java.util.List;
 import java.util.Locale;
 
 /**
- * 数据对象存储模块对外 Dubbo 入口（014-data-01）。
+ * 数据对象存储模块对外 Dubbo 入口。
  * 业务失败不在异常栈上走协议：每个应答带 ResultInfo（ok=false 时给可机读错误码与 message）。
  * 枚举换算约定：proto 枚举名小写即领域值（system、single_period、owner_visible、qfq…），
  * 唯独币种词表取值大写（CNY/HKD/USD），单独处理；proto 侧 *_UNKNOWN 统一映射为「未填」。
@@ -272,7 +272,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：freshness 查询（三种情形的 note 文案见 service 注释）。
+    // freshness 查询（三种情形的 note 文案见 service 注释）。
     @Override
     public GetDataObjectFreshnessResponse getDataObjectFreshness(GetDataObjectFreshnessRequest request) {
         try {
@@ -290,7 +290,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：可用性断言逐条现算详单（结果不落库）。
+    // 可用性断言逐条现算详单（结果不落库）。
     @Override
     public GetAvailabilityAssertionsResponse getAvailabilityAssertions(GetAvailabilityAssertionsRequest request) {
         try {
@@ -307,7 +307,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
+    // 按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
     @Override
     public ReadObjectDataResponse readObjectData(ReadObjectDataRequest request) {
         try {
@@ -394,7 +394,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return b.build();
     }
 
-    /** 断言详单：spec 原样带回（登记什么回什么，认不出的类型也原样展示），actual 给实际值对照。 */
+    /** 断言详单：spec 原样带回（登记什么回什么，未识别的类型也原样展示），actual 给实际值对照。 */
     private static AssertionDetail toAssertionDetail(DataObjectRegistryService.AssertionOutcome outcome) {
         world.willfrog.datafrog.server.objectdata.domain.AssertionSpec spec = outcome.spec();
         AssertionDetail.Builder b = AssertionDetail.newBuilder()
@@ -436,24 +436,24 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
                 .build();
     }
 
-    // source_type 同为库侧非空列（bob 261028 补漏：与 visibility/frequency/gen_method 同一类，
-    // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不动）。
+    // source_type 同为库侧非空列（与 visibility/frequency/gen_method 同一类，
+    // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不变）。
     private static String srcValue(SourceType v) {
         if (v == SourceType.SOURCE_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "source_type 未声明（词表：system | user，见规范篇第 14 节）");
+                    "source_type 未声明（词表：system | user）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
 
-    // 014-data-04 泳道实测修：枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL，
-    // 此前未声明（proto3 默认 UNKNOWN）映射成 null 一路进 INSERT，炸成 INTERNAL+SQL 原文——
-    // 调用方既拿不到可读错误码，也不知道缺了哪个声明。改成 fail-closed：未声明按约定违例拒绝，
-    // 错误信息点名缺的字段与词表（规范篇第 14 节）。
+    // 枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL：
+    // 未声明（proto3 默认 UNKNOWN）会映射成 null 进入 INSERT 并以底层 SQL 错误暴露，
+    // 调用方拿不到可读错误码，也不知道缺了哪个声明，所以按 fail-closed 处理：未声明按约定违例拒绝，
+    // 错误信息点名缺的字段与词表。
     private static String visValue(Visibility v) {
         if (v == Visibility.VISIBILITY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "visibility 未声明（词表：private | owner_visible，见规范篇第 14 节）");
+                    "visibility 未声明（词表：private | owner_visible）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
@@ -461,7 +461,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
     private static String freqValue(Frequency v) {
         if (v == Frequency.FREQUENCY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "frequency 未声明（词表：daily | single_period，见规范篇第 14 节）");
+                    "frequency 未声明（词表：daily | single_period）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
@@ -469,7 +469,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
     private static String genValue(GenMethod v) {
         if (v == GenMethod.GEN_METHOD_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "gen_method 未声明（词表：fetch | indicator | agent，见规范篇第 14 节）");
+                    "gen_method 未声明（词表：fetch | indicator | agent）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }

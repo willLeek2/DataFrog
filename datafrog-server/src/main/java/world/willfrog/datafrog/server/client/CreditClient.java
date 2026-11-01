@@ -1,7 +1,7 @@
 package world.willfrog.datafrog.server.client;
 
 /**
- * 积分读写契约（014-data-02）。
+ * 积分读写契约。
  *
  * 背景与 AuthValidationClient 相同：主仓库远程可做的只有查询余额（GetCredits）
  * 与提交加分申请（ApplyCredits），实际扣减只在 Agent Run 结算管线内部发生，

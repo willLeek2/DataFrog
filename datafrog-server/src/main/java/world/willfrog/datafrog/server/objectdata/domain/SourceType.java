@@ -1,6 +1,6 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 来源两类（规范篇第 1 节【已定】）：系统生产按通道管理，用户生成按 credit 记到人。 */
+/** 来源两类：系统生产按通道管理，用户生成按 credit 记到人。 */
 public enum SourceType {
     SYSTEM("system"),
     USER("user");

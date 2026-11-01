@@ -12,7 +12,7 @@ import world.willfrog.alphafrogmicro.agent.idl.GetAgentCreditsResponse;
 import world.willfrog.alphafrogmicro.agent.idl.GetAgentRunStatusRequest;
 
 /**
- * 主仓库 Agent 运行体系的 Dubbo 客户端（014-data-02）。
+ * 主仓库 Agent 运行体系的 Dubbo 客户端。
  * 平台的生成任务执行体完全复用主仓库 Agent 运行：经 group=langchain 的 AgentDubboService
  * 调 createRun 拉起受控运行，经 getStatus 读状态与已消耗积分、getCredits 读余额，
  * 超时置终态时经 cancelRun 尽力取消运行。
@@ -54,7 +54,7 @@ public class AgentRunClient {
     }
 
     /**
-     * 尽力取消一次运行（014-data-02 超时置终态时调用，wang CR 必改第 4 条）。
+     * 尽力取消一次运行（任务超时置终态时调用）。
      * 只发取消请求；运行已终态或调用失败都由调用方记日志处理，本类不抛特殊语义。
      * 结算的积分权威源是 getStatus 返回的 total_credits_consumed（与主仓库结算管线同源），
      * 不用 getRunCost——它返回的是货币金额不是积分。

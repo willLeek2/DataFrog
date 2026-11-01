@@ -1,6 +1,6 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 可见性档位（规范篇第 14 节已定事项第 2 条）：v1.4 开放私有与所有者可见起步。 */
+/** 可见性档位：当前开放私有（private）与所有者可见（owner_visible）。 */
 public enum Visibility {
     PRIVATE("private"),
     OWNER_VISIBLE("owner_visible");

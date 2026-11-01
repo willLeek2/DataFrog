@@ -5,7 +5,7 @@ import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 
-/** 目录台账：只增不改（规范篇第 3 节，登记/追加/修改/删除全部落账，供审计与回溯）。 */
+/** 目录台账：只增不改（登记、追加、修改、删除全部落账，供审计与回溯）。 */
 @Mapper
 public interface CatalogRecordMapper {
 

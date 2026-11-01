@@ -11,7 +11,7 @@ import java.nio.file.Paths;
  * 服务用同一个环境变量键）时，在同一目录下把文件名改成 {@code {范围}.{原文件名}}，
  * 主环境继续用原来的路径。</p>
  *
- * <p>014-data-06 自 alphafrog common 模块同名类复制（多项目约定：先复制、不急着公共化），
+ * <p>自 alphafrog common 模块同名类复制（多项目约定：先复制、暂不公共化），
  * 仅改包名与注释措辞。</p>
  */
 public final class NacosLocalCachePaths {

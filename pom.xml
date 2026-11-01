@@ -51,7 +51,7 @@
                 <configuration>
                     <!-- Spring 6.1 起不再回退用反射猜参数名：@RequestParam/@PathVariable
                          不写显式名时靠编译进 class 文件的参数名元数据解析，不开本标志
-                         运行时一律 500（014-data-06 节点 d 验收实证）。主仓库同款配置。 -->
+                         运行时一律 500。主仓库同款配置。 -->
                     <parameters>true</parameters>
                 </configuration>
             </plugin>

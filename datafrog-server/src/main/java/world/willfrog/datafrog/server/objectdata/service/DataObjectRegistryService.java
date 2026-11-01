@@ -27,13 +27,13 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 数据对象登记门面：014-data-02/03 的调用入口。
+ * 数据对象登记门面：生成任务与审核流程的调用入口。
  *
  * 写入次序（登记/升版）：挂靠校验→约定校验→内容先落盘（Parquet part）→元数据一个事务内落库
  * （对象行/版本行/台账）→元数据失败时尽力删掉已落盘文件。内容先行的原因：反过来会出现
  * 「有登记卡无数据」的假对象；孤儿文件可被清理，假对象会污染台账。
  *
- * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权归 014-data-06 对外接口层），
+ * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权由对外接口层负责），
  * v1 以 owner 字段（登记）或 system（追加/升版/删除）记台账，06 接入后替换为真实调用方。
  */
 @Service
@@ -63,7 +63,7 @@ public class DataObjectRegistryService {
             List<AssertionSpec> assertions) {
     }
 
-    /** 登记卡视图：对象行 + ACTIVE 版本行数据覆盖四项的读取时投影 + 断言汇总现算（014-data-04）。 */
+    /** 登记卡视图：对象行 + ACTIVE 版本行数据覆盖四项的读取时投影 + 断言汇总现算。 */
     public record CardView(DataObject object, long rowCount, String coverageStart, String coverageEnd,
                            String contentChecksum, AssertionStatus assertionStatus) {
     }
@@ -133,7 +133,7 @@ public class DataObjectRegistryService {
             contentStore.deleteVersionDirQuietly(contentPath);
             throw e;
         }
-        // 语义索引写入点 REGISTERED（014-data-06 方案 D6）：元数据事务成功后才写向量
+        // 语义索引写入点 REGISTERED：元数据事务成功后才写向量
         upsertIndexQuietly(id, cmd.name(), cmd.description(), cmd.owner(), cmd.visibility());
         return get(id);
     }
@@ -163,7 +163,7 @@ public class DataObjectRegistryService {
             contentStore.deletePartQuietly(active.contentPath(), part.fileName());
             throw e;
         }
-        // 追加不写语义索引（014-data-06 方案 D6）：APPENDED 只动数据覆盖日期不动描述，
+        // 追加不写语义索引：APPENDED 只动数据覆盖日期不动描述，
         // 重写向量是浪费
         return get(objectId);
     }
@@ -171,7 +171,7 @@ public class DataObjectRegistryService {
     public CardView newVersion(String objectId, String versionNote, String coverageStart, String coverageEnd,
                                byte[] csvContent) {
         if (versionNote == null || versionNote.isBlank()) {
-            throw new ObjectStoreExceptions.InvalidArgumentException("升版必须给版本说明（修正或重算，规范篇第 9 节）");
+            throw new ObjectStoreExceptions.InvalidArgumentException("升版必须给版本说明（修正或重算）");
         }
         validator.validateCoverage(coverageStart, coverageEnd);
         DataObjectRow object = requireVisible(objectId);
@@ -199,7 +199,7 @@ public class DataObjectRegistryService {
             contentStore.deleteVersionDirQuietly(contentPath);
             throw e;
         }
-        // 语义索引写入点 MODIFIED（014-data-06 方案 D6）：当前升版不改名字与描述，
+        // 语义索引写入点 MODIFIED：当前升版不改名字与描述，
         // 本次写入是同内容幂等刷新；挂在这里是为了将来出现改描述的升版路径时不用补挂点
         upsertIndexQuietly(objectId, object.name(), object.description(), object.owner(), object.visibility());
         return get(objectId);
@@ -212,8 +212,8 @@ public class DataObjectRegistryService {
             objectMapper.markDeleted(objectId, now);
             catalogMapper.insert(objectId, CatalogAction.DELETED.name(), "system", "软删（保留策略任务前不物理删）", now);
         });
-        // 删除后的索引清理由 014-data-05 的删除保留策略经 SemanticIndexService.deleteByObjectId
-        // 统一接走，本条删除路径不直接调（方案 D6）
+        // 删除后的索引清理由删除保留策略经 SemanticIndexService.deleteByObjectId
+        // 统一处理，本条删除路径不直接调用
     }
 
     public CardView get(String objectId) {
@@ -235,7 +235,7 @@ public class DataObjectRegistryService {
     }
 
     /**
-     * 过滤枚举（014-data-04，M1 两段式）。无断言状态过滤（statusFilter=null）时走 SQL
+     * 过滤枚举（两段式）。无断言状态过滤（statusFilter=null）时走 SQL
      * LIMIT/OFFSET 直出；有断言状态过滤时 SQL 不做 OFFSET——按其余条件取候选（按 id 序），
      * 逐对象 assertionStatusOf 现算滤完，再按 page_token 偏移量切页（token 仍是过滤后流的偏移量，
      * 不编码过滤条件）。同一请求内 depends_on 链上的对象按 object_id 记忆化，避免重复求值。
@@ -302,7 +302,7 @@ public class DataObjectRegistryService {
      * freshness 查询（M3 三种情形）。连续完整日两列由 03 写入、04 只读：
      * 两列都空→日期空、has_gap 假、note「还没有连续完整日」；日期有值且 has_gap 假→返回日期、
      * 不附补数说明；日期有值且 has_gap 真→note 说明下一轮从连续完整日的下一个开市日起补
-     * （消费方按 01302 的开市日日历自算具体日，应答不带推算出的补数日）。
+     * （消费方按开市日日历自算具体日，应答不带推算出的补数日）。
      */
     public FreshnessView freshness(String objectId) {
         requireVisible(objectId);
@@ -473,7 +473,7 @@ public class DataObjectRegistryService {
      * 指定日，不代表中间没有空洞——连续性看 freshness）；row_count_at_least 比 ACTIVE 版本
      * row_count；depends_on_objects_pass 逐个依赖对象递归汇总，任一依赖非 PASS 即本条不通过
      * （环=cycle_detected、超深=depth_limit、依赖缺失=dependency_missing，均只判这一条、
-     * 同对象其余断言继续算）；认不出的类型=unknown_type。path 已含本对象。
+     * 同对象其余断言继续算）；未识别的类型=unknown_type。path 已含本对象。
      */
     private AssertionOutcome evaluate(AssertionSpec spec, DataObjectVersionRow active, Set<String> path,
                                       int depth, Map<String, AssertionStatus> memo) {

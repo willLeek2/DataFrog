@@ -2,7 +2,7 @@ package world.willfrog.datafrog.server.objectdata.repo;
 
 /**
  * datafrog_data_object 表行的平铺载体：四个集合列以 JSON 字符串进出（SQL 内显式转 JSONB），
- * 由服务层负责与领域对象的互转。assertions（014-data-04）同此口径，照 semantic_refs 的现成写法。
+ * 由服务层负责与领域对象的互转。assertions 按同样方式处理，照 semantic_refs 的现成写法。
  */
 public record DataObjectRow(
         String id,

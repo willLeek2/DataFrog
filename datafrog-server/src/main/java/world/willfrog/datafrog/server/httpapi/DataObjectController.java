@@ -94,7 +94,7 @@ public class DataObjectController {
         }
         ArrayNode items = objectMapper.createArrayNode();
         for (var card : response.getCardsList()) {
-            // 骨架期可见性唯一规则是 owner 相等；登记卡上的 visibility 档位语义待拍板，暂不参与判定
+            // 骨架期可见性唯一规则是 owner 相等；登记卡上的 visibility 档位语义尚未定稿，暂不参与判定
             if (!visibilityGuard.isVisible(card.getOwner(), userId)) {
                 continue;
             }
@@ -128,9 +128,9 @@ public class DataObjectController {
 
     /**
      * DELETE /data-objects/{id}：软删。
-     * 方案新增规则，审查时确认：删除仅限属主。骨架期可见性唯一规则就是 owner 相等，
-     * requireVisible 在这里同时充当删除的属主校验；将来可见性档位扩展后（如系统来源
-     * 全员可见），此处必须单独保留属主判断，不能再复用可见性结论。
+     * 删除仅限属主：骨架期可见性唯一规则就是 owner 相等，
+     * requireVisible 在这里同时充当删除的属主校验；可见性档位一旦扩展（如系统来源
+     * 全员可见），此处必须单独保留属主判断，不能复用可见性结论。
      */
     @DeleteMapping("/data-objects/{objectId}")
     public ResponseEntity<Void> delete(@PathVariable String objectId, HttpServletRequest request) {
@@ -155,10 +155,9 @@ public class DataObjectController {
      * version 缺省或非正时取登记卡 current_version（正常流程即 ACTIVE 行）。不回传服务端的
      * export_dir（服务器内部路径不下发），每片改附本端点的下载路径。
      *
-     * 已知边界（审查 P2 记账，接受现状）：本端点按方案字面每次触发全量重导出（清空目录重写），
+     * 已知边界：本端点每次触发全量重导出（清空目录重写），
      * 与下载通道的「文件已在就跳过」不完全对称；并发下「下载在读、导出清空重写」有竞态窗口，
      * 已打开句柄能读完，但「校验存在→打开」之间可能 FileNotFoundException 落成 500。
-     * 窗口小、影响低，将来如需收紧再做「清单齐整就跳过重导出」。
      */
     @GetMapping("/data-objects/{objectId}/export")
     public JsonNode export(@PathVariable String objectId,
