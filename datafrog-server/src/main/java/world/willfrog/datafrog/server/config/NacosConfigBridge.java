@@ -54,7 +54,7 @@ import java.util.concurrent.Executor;
  * 适配点如下，其余行为与原版一致：</p>
  * <ul>
  *   <li>属性前缀 alphafrog.config.nacos 改为 datafrog.config.nacos，组名默认值改为
- *       datafrog-config（Beta 泳道由部署控制器注入 DATAFROG_CONFIG_NACOS_GROUP=datafrog-beta-config）。</li>
+ *       datafrog-config（Beta 泳道由部署控制器注入 AF_CONFIG_NACOS_GROUP=datafrog-beta-config）。</li>
  *   <li>去掉原版的单订阅旧路径（alphafrog 的 agent.flow.code-refine 遗留键），DataFrog 没有这份历史，
  *       只认 subscriptions 列表。</li>
  *   <li>去掉 prompt 覆盖层的「整链空白就删本地文件」特例与运行调度版本号日志字段——两者都是
