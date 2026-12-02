@@ -35,7 +35,7 @@ import java.util.UUID;
  * timeout_seconds（时限，必填，60 到 86400 秒）、model（模型名，选填；非空时按阶段
  * 覆盖服务端默认模型，合法性由主仓库允许名单在运行侧校验，本服务不维护名单）。
  */
-@DubboService
+@DubboService(group = "datafrog")
 @Service
 public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 

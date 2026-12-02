@@ -62,7 +62,7 @@ import java.util.Locale;
  * 枚举换算约定：proto 枚举名小写即领域值（system、single_period、owner_visible、qfq…），
  * 唯独币种词表取值大写（CNY/HKD/USD），单独处理；proto 侧 *_UNKNOWN 统一映射为「未填」。
  */
-@DubboService
+@DubboService(group = "datafrog")
 @Service
 public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObjectServiceImplBase {
 

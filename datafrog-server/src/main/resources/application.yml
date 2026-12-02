@@ -78,7 +78,7 @@ datafrog:
     embedding-dim: ${DATAFROG_EMBEDDING_DIM:1024}
   # 014-data-06：热配置桥（server.config 包，复制自主仓库 common 的 NacosConfigBridge，
   # 属性前缀从 alphafrog.config.nacos 改为 datafrog.config.nacos）。组名生产 datafrog-config、
-  # Beta 泳道 datafrog-beta-config（部署控制器注入 DATAFROG_CONFIG_NACOS_GROUP，登记动作知会运维）。
+  # Beta 泳道 datafrog-beta-config（部署控制器注入 AF_CONFIG_NACOS_GROUP，登记动作知会运维）。
   # 订阅的运行时键写盘成 JSON 文件，消费方读不到文件时回退本文件里的环境变量默认值，
   # 迁入期不出现配置空窗。桥默认关闭，部署环境把 DATAFROG_CONFIG_NACOS_ENABLED 置 true 启用。
   config:
@@ -86,13 +86,13 @@ datafrog:
       enabled: ${DATAFROG_CONFIG_NACOS_ENABLED:false}
       server-addr: ${NACOS_ADDRESS:127.0.0.1}:8848
       namespace: ${DATAFROG_CONFIG_NACOS_NAMESPACE:}
-      group: ${DATAFROG_CONFIG_NACOS_GROUP:datafrog-config}
+      group: ${AF_CONFIG_NACOS_GROUP:datafrog-config}
       # 桥的轮询间隔（毫秒）：Nacos 监听器推送之外，按此间隔再向 Nacos 查询一次各订阅的
       # 最新内容作补充，防止推送丢失后长期不更新。键在 NacosConfigBridge 的 @Scheduled 上生效。
       refresh-interval-ms: ${DATAFROG_CONFIG_NACOS_REFRESH_INTERVAL_MS:30000}
       subscriptions:
         - data-id: ${DATAFROG_CONFIG_NACOS_RUNTIME_DATA_ID:datafrog-runtime.json}
-          group: ${DATAFROG_CONFIG_NACOS_GROUP:datafrog-config}
+          group: ${AF_CONFIG_NACOS_GROUP:datafrog-config}
           target-file: ${DATAFROG_RUNTIME_CONFIG_FILE:}
   # 运行时热配置的写盘文件路径（加载器读取侧；与上方订阅的 target-file 用同一个环境变量，
   # 两边必须一致）。部署环境注入实际路径（如 /app/config-dynamic/datafrog-runtime.local.json）；
