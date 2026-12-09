@@ -126,7 +126,7 @@ public interface DataObjectMapper {
  /**
  * 过滤枚举（动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
  * 取 name（挂靠的语义定义本身就是字段级语义单元，定义表没有独立字段列）；覆盖条件三件经
- * JOIN datafrog_object_version(status='ACTIVE') 下推（01 已建 partial index）。
+ * JOIN datafrog_object_version(status='ACTIVE') 下推（对象表已建部分索引）。
  * 断言状态过滤不在 SQL（结论现算不落库，归 service 两段式）：调用方带断言过滤时 limit 传 null，
  * 本方法就不带 LIMIT/OFFSET、候选按 id 序全量取出；无断言过滤时 limit 非 null，SQL 直出分页。
  */

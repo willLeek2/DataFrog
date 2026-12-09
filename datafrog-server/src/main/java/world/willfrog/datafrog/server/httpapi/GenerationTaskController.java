@@ -25,9 +25,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.io.IOException;
 
 /**
- * 生成任务的 HTTP 入口：POST 创建、GET 查询。进程内直调 02 的 bean（不经 Dubbo）。
+ * 生成任务的 HTTP 入口：POST 创建、GET 查询。进程内直调生成任务服务实现（不经 Dubbo）。
  *
- * 应答原则：02 的 proto 消息原样转 JSON 透出（JsonFormat，proto 的标准 JSON 映射工具：
+ * 应答原则：生成任务的 proto 消息原样转 JSON 透出（JsonFormat，proto 的标准 JSON 映射工具：
  * 字段名 camelCase、int64 按规范输出字符串形态、默认值字段省略）；error_code 非空时
  * 不透业务字段，按方案映射表落成 problem+json。
  *
@@ -55,7 +55,7 @@ public class GenerationTaskController {
 
     @PostMapping(value = "/generation-tasks", consumes = MediaType.APPLICATION_JSON_VALUE)
     public JsonNode create(@RequestBody CreateTaskBody body, HttpServletRequest request) throws IOException {
-        // 空值回填空串：02 对空白的校验在受理逻辑内（INVALID_SPEC），适配层不提前发明规则
+        // 空值回填空串：生成任务服务对空白的校验在受理逻辑内（INVALID_SPEC），适配层不提前发明规则
         CreateGenerationTaskRequest protoRequest = CreateGenerationTaskRequest.newBuilder()
                 .setSessionToken(AuthContext.requireSessionToken(request))
                 .setTargetObjectName(body.targetObjectName() == null ? "" : body.targetObjectName())
@@ -66,7 +66,7 @@ public class GenerationTaskController {
         if (!response.getErrorCode().isEmpty()) {
             ApiException error = errorMapping.fromTaskErrorCode(response.getErrorCode(), response.getErrorMessage());
             if (!response.getTaskId().isEmpty()) {
-                // 02 契约明文保证 GENERATION_LAUNCH_FAILED 时任务行已落库、task_id 与 status
+                // 生成任务契约明文保证 GENERATION_LAUNCH_FAILED 时任务行已落库、task_id 与 status
                 // 一并返回——经 problem+json 扩展属性带出，调用方拿得到任务号去查询核对
                 error.withProperty("taskId", response.getTaskId())
                         .withProperty("status", response.getStatus().name());

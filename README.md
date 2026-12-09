@@ -51,4 +51,4 @@ mvn clean install
 
 ## 登记值
 
-应用名与 Dubbo 应用名都是 `datafrog-server`。tri 协议端口登记为 50070，alphafrog 既有服务已占用 50052 至 50062 与 20882。groupId 为 `world.willfrog`，Java 包根为 `world.willfrog.datafrog`，proto 包为 `world.willfrog.datafrog.idl`。版本 `0.1.0-SNAPSHOT` 表示骨架阶段，构件只进本机 .m2；正式的版本化发布约定与 alphafrog Api 模块的发布约定是同一个议题，等 frog 拍板。
+应用名与 Dubbo 应用名都是 `datafrog-server`。tri 协议端口登记为 50070，alphafrog 既有服务已占用 50052 至 50062 与 20882。groupId 为 `world.willfrog`，Java 包根为 `world.willfrog.datafrog`，proto 包为 `world.willfrog.datafrog.idl`。版本 `0.1.0-SNAPSHOT` 表示骨架阶段，构件只进本机 .m2。正式的版本化发布约定与 alphafrog Api 模块的发布约定对齐后再改这个版本号。

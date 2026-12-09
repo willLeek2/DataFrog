@@ -20,9 +20,9 @@ public class TaskCreditSupport {
 
     private static final Logger log = LoggerFactory.getLogger(TaskCreditSupport.class);
 
-    /** 附加费：每次生产除推理费用外额外加 5 美分。当前积分与美分按 1:1 记账。 */
+    /** 附加费：每次生产除推理费用外额外加 5 积分。 */
     public static final int SURCHARGE_CREDITS = 5;
-    /** 推理费预估下限，用于受理时预扣。当前积分与美分按 1:1 记账。 */
+    /** 推理费预估下限，用于受理时预扣。 */
     public static final int INFERENCE_FLOOR_CREDITS = 20;
     public static final int PRECHARGE_CREDITS = INFERENCE_FLOOR_CREDITS + SURCHARGE_CREDITS;
 

@@ -49,6 +49,7 @@ class DataObjectRegistryAppendTest {
     private ContentStorageService store;
     private FakeObjectMapper objectMapper;
     private FakeVersionMapper versionMapper;
+    private ForUpdateTransactionManager transactionManager;
     private DataObjectRegistryService registry;
 
     @BeforeEach
@@ -58,6 +59,7 @@ class DataObjectRegistryAppendTest {
         ReentrantLock forUpdate = new ReentrantLock();
         objectMapper = new FakeObjectMapper(forUpdate, objectRow(""));
         versionMapper = new FakeVersionMapper();
+        transactionManager = new ForUpdateTransactionManager(forUpdate, versionMapper);
         registry = new DataObjectRegistryService(
                 objectMapper,
                 versionMapper,
@@ -68,7 +70,7 @@ class DataObjectRegistryAppendTest {
                 mock(ConventionValidator.class),
                 mock(SemanticIndexService.class),
                 new SemanticIndexFailureCounter(),
-                new ForUpdateTransactionManager(forUpdate));
+                transactionManager);
     }
 
     @AfterEach
@@ -134,6 +136,19 @@ class DataObjectRegistryAppendTest {
         assertEquals(1, versionMapper.activePartCount());
     }
 
+    @Test
+    void appendCommitFailureDoesNotLeaveUnrecordedPart() {
+        ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(activeVersion(1, OBJECT_ID + "/v1", 1, seed.rowCount()));
+        transactionManager.failNextCommit();
+
+        assertThrows(org.springframework.transaction.TransactionSystemException.class,
+                () -> registry.append(OBJECT_ID, APPEND_ONE_ROW, "commit-fail"));
+        assertEquals(List.of("part-000001.parquet"), store.listPartFileNames(OBJECT_ID + "/v1"));
+        assertEquals(1, versionMapper.activePartCount());
+    }
+
     private static DataObjectRow objectRow(String genTask) {
         return new DataObjectRow(
                 OBJECT_ID, "append-object", "parallel append fixture", "user", "owner-1", "private",
@@ -152,23 +167,42 @@ class DataObjectRegistryAppendTest {
      */
     private static final class ForUpdateTransactionManager implements PlatformTransactionManager {
         private final ReentrantLock forUpdate;
+        private final FakeVersionMapper versionMapper;
+        private boolean failNextCommit;
 
-        private ForUpdateTransactionManager(ReentrantLock forUpdate) {
+        private ForUpdateTransactionManager(ReentrantLock forUpdate, FakeVersionMapper versionMapper) {
             this.forUpdate = forUpdate;
+            this.versionMapper = versionMapper;
+        }
+
+        void failNextCommit() {
+            this.failNextCommit = true;
         }
 
         @Override
         public TransactionStatus getTransaction(TransactionDefinition definition) throws TransactionException {
+            if (failNextCommit) {
+                versionMapper.snapshot();
+            }
             return new SimpleTransactionStatus();
         }
 
         @Override
         public void commit(TransactionStatus status) throws TransactionException {
+            if (failNextCommit) {
+                failNextCommit = false;
+                versionMapper.restoreSnapshot();
+                release();
+                throw new org.springframework.transaction.TransactionSystemException(
+                        "commit failed after rename");
+            }
+            versionMapper.clearSnapshot();
             release();
         }
 
         @Override
         public void rollback(TransactionStatus status) throws TransactionException {
+            versionMapper.restoreSnapshot();
             release();
         }
 
@@ -273,8 +307,23 @@ class DataObjectRegistryAppendTest {
     private static final class FakeVersionMapper implements DataObjectVersionMapper {
         private DataObjectVersionRow active;
         private DataObjectVersionRow lockedOverride;
+        private DataObjectVersionRow snapshot;
         private int getActiveCount;
         private boolean failAdvanceWatermark;
+
+        synchronized void snapshot() {
+            this.snapshot = active;
+        }
+
+        synchronized void restoreSnapshot() {
+            if (snapshot != null) {
+                this.active = snapshot;
+            }
+        }
+
+        synchronized void clearSnapshot() {
+            this.snapshot = null;
+        }
 
         synchronized void failAdvanceWatermark() {
             this.failAdvanceWatermark = true;

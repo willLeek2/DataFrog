@@ -459,10 +459,10 @@ public class DataObjectRegistryService {
     }
 
  /**
- * freshness 查询三种情形。连续完整日两列由登记、追加、升版写入，查询路径只读：
- * 两列都空→日期空、has_gap 假、note「还没有连续完整日」；日期有值且 has_gap 假→返回日期、
- * 不附补数说明；日期有值且 has_gap 真→note 说明下一轮从连续完整日的下一个开市日起补
- * （消费方按开市日日历自算具体日，应答不带推算出的补数日）。
+ * freshness 查询三种情形。连续完整日两列由登记、追加、升版写入；查询时若两列都空，
+ * 会先调用重算写回再读。两列都空→日期空、has_gap 假、note「还没有连续完整日」；
+ * 日期有值且 has_gap 假→返回日期、不附补数说明；日期有值且 has_gap 真→note 说明
+ * 下一轮从连续完整日的下一个开市日起补（消费方按开市日日历自算具体日，应答不带推算出的补数日）。
  */
     public FreshnessView freshness(String objectId) {
         requireVisible(objectId);

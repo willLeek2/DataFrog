@@ -9,7 +9,7 @@ import world.willfrog.datafrog.idl.ResultInfo;
 
 /**
  * 内部错误码到 HTTP（状态码 + 机读业务码）的映射表，方案定的唯一映射处：
- * 01 信封（ResultInfo）的 ErrorCode 枚举与 02 应答的 error_code 字符串都逐条落在这里，
+ * 对象信封（ResultInfo）的 ErrorCode 枚举与生成任务应答的 error_code 字符串都逐条落在这里，
  * 控制器不做各自发挥；表内没有的码值按未识别故障回 500，并留日志，防止下层新增码值后
  * 这里静默透错。
  */
@@ -18,7 +18,7 @@ public class ErrorMapping {
 
     private static final Logger log = LoggerFactory.getLogger(ErrorMapping.class);
 
- /** 01 信封映射：result.ok=false 时按 code 逐条对应方案映射表。 */
+ /** 对象信封映射：result.ok=false 时按 code 逐条对应方案映射表。 */
     public ApiException fromResultInfo(ResultInfo result) {
         String detail = result.getMessage();
         return switch (result.getCode()) {
@@ -44,7 +44,7 @@ public class ErrorMapping {
     }
 
  /**
- * 02 应答映射：create 的错误在 error_code 字段，get 的查询失败在 query_error_code 字段，
+ * 生成任务应答映射：create 的错误在 error_code 字段，get 的查询失败在 query_error_code 字段，
  * 两字段的码值空间相同，共用本方法。get 应答里任务终态自身的 error_code 不经过这里
  * 那是任务资源本体信息，由控制器原样透出（见 GenerationTaskController）。
  */
@@ -76,8 +76,8 @@ public class ErrorMapping {
     }
 
  /**
- * 05 修改任务应答映射：码值空间与 fromTaskErrorCode 分开维护
- * 同型错误（未认证、余额、规格、拉起/运行失败、超时）沿用 02 的外码与状态；05 新增的
+ * 修改任务应答映射：码值空间与 fromTaskErrorCode 分开维护
+ * 同型错误（未认证、余额、规格、拉起/运行失败、超时）沿用生成任务接口的外码与状态；修改任务新增的
  * MODIFICATION_TARGET_NOT_FOUND / MODIFICATION_IN_PROGRESS 与平台的 FORBIDDEN_VISIBILITY
  * 按方案映射表落。任务终态自身的 error_code 不经过这里（任务资源本体信息，控制器原样透出）。
  */

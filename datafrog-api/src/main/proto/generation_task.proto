@@ -28,7 +28,7 @@ message CreateGenerationTaskRequest {
   // 登录态凭证，平台第一跳校验后得到用户身份；Agent 运行侧的 user_id 由平台代填。
   string session_token = 1;
   // 任务规格里声明的目标对象名。ds_ 前缀的对象 id 经审核登记后才产生，
-  // 届时由 03 的回灌登记逻辑回填关联，本字段不接收 ds_ id。
+  // 审核入库后才产生 ds_ 前缀的对象编号，本字段不接收 ds_ id。
   string target_object_name = 2;
   // 任务规格 JSON：行为边界、输出格式（用户样例或平台模板库引用）、时限（timeout_seconds，必填）。
   string spec_json = 3;
