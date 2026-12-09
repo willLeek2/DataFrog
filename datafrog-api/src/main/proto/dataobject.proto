@@ -6,8 +6,8 @@ package world.willfrog.datafrog.idl;
 
 // 数据对象存储模块的对外契约。业务流量全走 Dubbo（骨架阶段不引入 web 依赖，
 // HTTP 入口与鉴权由对外接口层负责）。接口面含 ListDataObjects 过滤组、freshness 查询、可用性断言、ReadObjectData 分页读取（各条目注释）。
-// 业务失败不用异常表达：所有应答携带 ResultInfo，失败时给可机读错误码（架构篇对外接口节口径）。
-// 字段口径对应《数据规范与约定》：交易日=东八区零点毫秒、事件时刻=UTC 毫秒、
+// 业务失败不用异常表达：所有应答携带 ResultInfo，失败时给可机读错误码。
+// 字段口径：交易日=东八区零点毫秒、事件时刻=UTC 毫秒、
 // 覆盖区间=YYYY-MM-DD、id=ds_ 加 8 位十六进制、语义定义=sd_ 加名称加 _v 加整数。
 service DataObjectService {
  // 首次登记：挂靠校验→约定校验→内容落盘（Parquet part）→对象行+版本 1 行+台账 REGISTERED。
@@ -57,7 +57,7 @@ enum ErrorCode {
   OBJECT_NOT_FOUND = 2;
   DUPLICATE_VERSION = 3;
   NO_ACTIVE_VERSION = 4;
- // 登记内容或声明违反《数据规范与约定》的某条已定约定。
+ // 登记内容或声明违反已定的数据约定。
   INVALID_CONVENTION = 5;
   DEFINITION_ALREADY_EXISTS = 6;
  // 元数据表未就位（初始加载器查表缺失即启动失败，此码用于运行期同类情形）。

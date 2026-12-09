@@ -29,7 +29,7 @@ public final class ObjectStoreExceptions {
         }
     }
 
- /** 登记内容或声明违反《数据规范与约定》某条已定条目。 */
+ /** 登记内容或声明违反已定的数据约定。 */
     public static final class ConventionViolationException extends RuntimeException {
         public ConventionViolationException(String message) {
             super(message);
