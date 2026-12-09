@@ -28,6 +28,6 @@ public interface SemanticIndexService {
     /** 按对象 id 删除向量点；对象本就不在索引里时不算错误。 */
     void deleteByObjectId(String objectId);
 
-    /** 按自然语言文本检索相似对象，按相似度从高到低最多返回 limit 条（05 的消费面）。 */
+    /** 按自然语言文本检索相似对象，按相似度从高到低最多返回 limit 条。 */
     List<SemanticHit> search(String queryText, int limit);
 }
