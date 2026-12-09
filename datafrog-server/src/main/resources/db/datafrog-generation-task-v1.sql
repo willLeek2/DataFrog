@@ -1,7 +1,7 @@
--- 014-data-02 生成任务受理：任务表与约束。
--- DDL 纪律与 014-data-01 一致：可重复执行、不使用迁移框架、泳道部署进程启动前执行；
+-- 生成任务受理：任务表与约束。
+-- DDL 纪律与对象存储模块一致：可重复执行、不使用迁移框架、部署进程启动前执行；
 -- 服务启动时检查本表存在，缺失即启动失败（见 GenerationTaskSchemaGuard）。
--- 文件位置与 014-data-01 对齐：统一放 datafrog-server/src/main/resources/db/，随 jar 一起走。
+-- 文件位置统一放 datafrog-server/src/main/resources/db/，随 jar 一起走。
 
 CREATE TABLE IF NOT EXISTS datafrog_generation_task (
     id                TEXT PRIMARY KEY,              -- 任务编号（UUID）
@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS datafrog_generation_task (
     client_request_id TEXT NOT NULL,                 -- 调用方幂等键
     status            TEXT NOT NULL,                 -- ACCEPTED / RUNNING / SUCCEEDED / FAILED / FAILED_INCOMPLETE
     run_id            TEXT,                          -- 平台拉起的 Agent 运行编号
-    incomplete        BOOLEAN NOT NULL DEFAULT FALSE, -- 是否有部分成功产物（014-data-03 写入）
+    incomplete        BOOLEAN NOT NULL DEFAULT FALSE, -- 是否有部分成功产物（由审核流程写入）
     error_code        TEXT,
     error_message     TEXT,
     credit_charged    INTEGER NOT NULL DEFAULT 0,    -- 受理时预扣

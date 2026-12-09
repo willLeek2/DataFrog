@@ -13,7 +13,7 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface DataObjectMapper {
 
-    /** 枚举过滤条件（014-data-04）：对象行条件四件（含属主等值，bob 节点 c 裁定）+ ACTIVE 版本行
+    /** 枚举过滤条件：对象行条件四件（含属主等值）+ ACTIVE 版本行
      *  覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层直接走 listActive（01 纯分页行为不动）。 */
     record ListFilters(String semanticName, String fieldName, String coverageScopeSubstring,
                        String coverageStartFrom, String coverageEndTo, String freshnessSince,
@@ -62,7 +62,7 @@ public interface DataObjectMapper {
             """)
     DataObjectRow getById(@Param("id") String id);
 
-    /** 软删（保留策略任务前不物理删；规范篇拍板 6 保留策略联动生命周期）。 */
+    /** 软删（保留策略任务前不物理删除，保留策略联动生命周期）。 */
     @Update("UPDATE datafrog_data_object SET status = 'DELETED', updated_at = #{now} WHERE id = #{id}")
     int markDeleted(@Param("id") String id, @Param("now") long now);
 
@@ -84,7 +84,7 @@ public interface DataObjectMapper {
     java.util.List<DataObjectRow> listActive(@Param("limit") int limit, @Param("offset") int offset);
 
     /**
-     * 过滤枚举（014-data-04，动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
+     * 过滤枚举（动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
      * 取 name（挂靠的语义定义本身就是字段级语义单元，定义表没有独立字段列）；覆盖条件三件经
      * JOIN datafrog_object_version(status='ACTIVE') 下推（01 已建 partial index）。
      * 断言状态过滤不在 SQL（结论现算不落库，归 service 两段式）：调用方带断言过滤时 limit 传 null，

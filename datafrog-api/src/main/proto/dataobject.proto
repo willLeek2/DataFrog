@@ -4,9 +4,8 @@ option java_multiple_files = true;
 
 package world.willfrog.datafrog.idl;
 
-// 014-data-01 数据对象存储模块的对外契约。业务流量全走 Dubbo（骨架阶段不引入 web 依赖，
-// HTTP 入口与鉴权归 014-data-06 的对外接口层）。
-// 014-data-04 增量：ListDataObjects 过滤组、freshness 查询、可用性断言、ReadObjectData 分页读取（各条目注释）。
+// 数据对象存储模块的对外契约。业务流量全走 Dubbo（骨架阶段不引入 web 依赖，
+// HTTP 入口与鉴权由对外接口层负责）。接口面含 ListDataObjects 过滤组、freshness 查询、可用性断言、ReadObjectData 分页读取（各条目注释）。
 // 业务失败不用异常表达：所有应答携带 ResultInfo，失败时给可机读错误码（架构篇对外接口节口径）。
 // 字段口径对应《数据规范与约定》：交易日=东八区零点毫秒、事件时刻=UTC 毫秒、
 // 覆盖区间=YYYY-MM-DD、id=ds_ 加 8 位十六进制、语义定义=sd_ 加名称加 _v 加整数。
@@ -17,28 +16,28 @@ service DataObjectService {
   rpc AppendToObject(AppendToObjectRequest) returns (AppendToObjectResponse);
   // 修正升版：新版本行 ACTIVE、旧行 SUPERSEDED、台账 MODIFIED；旧版本字段组与 part 集合从此定格。
   rpc CreateNewVersion(CreateNewVersionRequest) returns (CreateNewVersionResponse);
-  // 软删：台账 DELETED、对象标记不可见；物理清理等保留策略任务（本波不定义）。
+  // 软删：台账 DELETED、对象标记不可见；物理清理等保留策略任务（当前未定义）。
   rpc DeleteDataObject(DeleteDataObjectRequest) returns (DeleteDataObjectResponse);
   // 读取登记卡；数据覆盖字段为当前 ACTIVE 版本行的读取时投影。
   rpc GetDataObject(GetDataObjectRequest) returns (GetDataObjectResponse);
-  // 枚举（014-data-04 起带可选过滤组，全留空=纯分页）。page_token 是偏移量：同一组过滤条件内
+  // 枚举（带可选过滤组，全留空=纯分页）。page_token 是偏移量：同一组过滤条件内
   // 可接着翻页；调用方改了任何过滤条件必须用空 token 从第一页重查；服务端不把过滤条件编进 token。
   rpc ListDataObjects(ListDataObjectsRequest) returns (ListDataObjectsResponse);
   // 语义定义登记：name+version 唯一，重复注册返回 DEFINITION_ALREADY_EXISTS。
   rpc RegisterSemanticDefinition(RegisterSemanticDefinitionRequest) returns (RegisterSemanticDefinitionResponse);
   rpc GetSemanticDefinition(GetSemanticDefinitionRequest) returns (GetSemanticDefinitionResponse);
   rpc ListSemanticDefinitions(ListSemanticDefinitionsRequest) returns (ListSemanticDefinitionsResponse);
-  // 导出：服务端按规范篇第 10 节落导出文件（分片与 zip 按声明配置），应答只回分片清单不回文件字节。
+  // 导出：服务端按登记声明的格式落导出文件（分片与 zip 按声明配置），应答只回分片清单不回文件字节。
   rpc ExportDataObject(ExportDataObjectRequest) returns (ExportDataObjectResponse);
-  // 014-data-04：新鲜度查询。三种情形（连续完整日两列由 03 写入、04 只读）：
+  // 新鲜度查询。三种情形（连续完整日两列由审核流程写入、本接口只读）：
   // 两列都空→ok、日期空、has_gap 假、note「还没有连续完整日」；
   // 日期有值且 has_gap 假→返回日期、不附补数说明；
-  // 日期有值且 has_gap 真→返回空档、note 说明下一轮从连续完整日的下一个开市日起补（消费方按 01302 开市日日历推具体日期）。
+  // 日期有值且 has_gap 真→返回空档、note 说明下一轮从连续完整日的下一个开市日起补（消费方按开市日日历推具体日期）。
   rpc GetDataObjectFreshness(GetDataObjectFreshnessRequest) returns (GetDataObjectFreshnessResponse);
-  // 014-data-04：可用性断言逐条详单（结果现算不落库）。认不出的断言类型不算通过（reason=unknown_type）；
+  // 可用性断言逐条详单（结果现算不落库）。未识别的断言类型不算通过（reason=unknown_type）；
   // depends_on 遇环或深度到限只判那一条不通过（reason=cycle_detected / depth_limit），同对象其余断言继续算。
   rpc GetAvailabilityAssertions(GetAvailabilityAssertionsRequest) returns (GetAvailabilityAssertionsResponse);
-  // 014-data-04：按版本读已入库内容的一段字节（对象数据进沙箱的主通道）。part 按文件名升序流式返回，
+  // 按版本读已入库内容的一段字节（对象数据进沙箱的主通道）。part 按文件名升序流式返回，
   // 与版本行 content_checksum 的拼接定义同序；调用方拼完整字节后自行算 sha256 校验。
   // 只读不写：不重算数据覆盖事实、不触碰导出目录；导出仍走 ExportDataObject。
   rpc ReadObjectData(ReadObjectDataRequest) returns (ReadObjectDataResponse);
@@ -108,7 +107,7 @@ enum Visibility {
   OWNER_VISIBLE = 2;
 }
 
-// 可用性断言汇总（014-data-04）。卡片与详单应答用它；过滤组里 UNKNOWN=不加该条件。
+// 可用性断言汇总。卡片与详单应答用它；过滤组里 UNKNOWN=不加该条件。
 // coverage_end_at_or_after 通过只说明覆盖终点到了指定日，不等于中间没有空洞（连续性看 freshness）。
 enum AssertionStatus {
   ASSERTION_STATUS_UNKNOWN = 0;
@@ -176,7 +175,7 @@ message SemanticDefinitionCard {
   string scope = 6;
   int32 version = 7;
   DefinitionStatus status = 8;
-  // 迁移自 01304 方法目录，还是平台手工登记。
+  // 迁移自方法目录，还是平台手工登记。
   string origin = 9;
   int64 created_at = 10;
 }
@@ -201,9 +200,9 @@ message RegisterDataObjectRequest {
   // 首个版本的覆盖区间（YYYY-MM-DD；单期对象两端同日）。
   string coverage_start = 17;
   string coverage_end = 18;
-  // 首个版本的内容，UTF-8 CSV 文本（首行表头，规范篇第 10 节口径）。
+  // 首个版本的内容，UTF-8 CSV 文本（首行表头）。
   bytes csv_content = 19;
-  // 可用性断言（可选，014-data-04）：登记时声明的检查条件，存对象行 assertions 列。
+  // 可用性断言（可选）：登记时声明的检查条件，存对象行 assertions 列。
   repeated AssertionSpec assertions = 20;
 }
 
@@ -262,7 +261,7 @@ message ListDataObjectsRequest {
   int32 page_size = 1;
   // 分页游标：首页留空，后续传上页应答的 next_page_token（偏移量口径，见 service 注释）。
   string page_token = 2;
-  // 过滤组（014-data-04，全部可选、全留空=纯分页）。对象行条件在 SQL 直接过滤；
+  // 过滤组（全部可选、全留空=纯分页）。对象行条件在 SQL 直接过滤；
   // 时间/新鲜度条件经 JOIN 当前 ACTIVE 版本行下推；断言状态过滤在服务层现算滤完再按偏移切页。
   // 数据域：语义定义 name 前缀匹配，命中对象挂靠的 semantic_refs。
   string filter_semantic_name = 3;
@@ -278,7 +277,7 @@ message ListDataObjectsRequest {
   string filter_freshness_since = 8;
   // 可用性断言汇总状态（UNKNOWN=不加该条件）。
   AssertionStatus filter_assertion_status = 9;
-  // 对象属主等值过滤（bob 261027 节点 c 裁定）：空=不加该条件，保持 01 原全量分页，其他调用方不受影响；
+  // 对象属主等值过滤：空=不加该条件，保持全量分页，其他调用方不受影响；
   // 主仓库工具路径固定填当前登录用户，不作为任何工具参数暴露给模型。
   string filter_owner = 10;
 }
@@ -344,7 +343,7 @@ message ExportDataObjectResponse {
   int32 shard_count = 2;
   repeated ExportShard shards = 3;
   // 导出内容整体的 sha256：导出分片按文件名升序拼接后计算。与版本行 content_checksum
-  // （Parquet 分片同公式）是两个数——公式相同、文件集不同，不必相等（bob 261026 裁定）。
+  // （Parquet 分片同公式）是两个数——公式相同、文件集不同，不必相等。
   string aggregate_checksum = 4;
   // 导出目录（服务端数据根下的相对路径）；同一对象同一版本重复导出时覆盖此目录，不另起一份。
   string export_dir = 5;
@@ -352,7 +351,7 @@ message ExportDataObjectResponse {
 
 // 断言声明（登记时写入对象行 assertions 列）。v1 三类：
 // coverage_end_at_or_after（date_value）/ row_count_at_least（count_value）/ depends_on_objects_pass（depends_on）。
-// type 用字符串：将来扩充新类型时旧数据可原样存读；认不出的类型不算通过。
+// type 用字符串：将来扩充新类型时旧数据可原样存读；未识别的类型不算通过。
 message AssertionSpec {
   string type = 1;
   string date_value = 2;

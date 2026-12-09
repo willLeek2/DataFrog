@@ -5,7 +5,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 /**
- * CreditClient 的本地直通实现（014-data-02 过渡形态）。
+ * CreditClient 的本地直通实现（过渡形态）。
  *
  * 余额查询是真调用（经 AgentRunClient 直连主仓库 GetCredits）；扣减与回补
  * 在主仓库扣减 provider 落地前只记录意图日志，不真实变动余额。任务表上的

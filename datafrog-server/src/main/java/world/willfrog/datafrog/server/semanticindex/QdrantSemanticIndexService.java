@@ -22,7 +22,7 @@ import static io.qdrant.client.ValueFactory.value;
 import static io.qdrant.client.VectorsFactory.vectors;
 
 /**
- * SemanticIndexService 的 Qdrant 实现（014-data-06 方案 D6）。
+ * SemanticIndexService 的 Qdrant 实现。
  *
  * <p>点 id 的取法：平台对象 id 形如 ds_+8 位 hex，不是 Qdrant 接受的整数或 UUID 形态，
  * 用 UUID.nameUUIDFromBytes 从对象 id 派生确定性 UUID——同一对象重复 upsert 覆盖同一点，

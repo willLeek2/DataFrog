@@ -22,9 +22,9 @@ import world.willfrog.datafrog.server.client.CreditClient;
 import java.util.UUID;
 
 /**
- * 生成任务受理与受控运行（014-data-02）。
+ * 生成任务受理与受控运行。
  *
- * create 处理顺序（方案 v2 经 wang 审查修订，CR 一轮后调整）：登录态校验 → 规格解析校验 →
+ * create 处理顺序：登录态校验 → 规格解析校验 →
  * 幂等去重（排在余额校验前：余额是否足够是创建那一刻的判断，不该挡合法重试）→ 余额校验 →
  * 写任务表（ACCEPTED）→ 预扣记录 → 拉起受控运行（成功置 RUNNING，未拉起置 FAILED 并全额回补）。
  * 同对象互斥由部分唯一索引承载：插入冲突时先对阻塞任务做一次惰性推进再重试一次，
@@ -42,7 +42,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final Logger log = LoggerFactory.getLogger(GenerationTaskServiceImpl.class);
 
     // 受理参数写为常量（本期不接热配置；预留配置键 datafrog.task.*，接入热配置时平移）。
-    /** 附加费：拍板口径「每次生产除推理费用外额外加 3 到 5 美分」取上限，积分与美分换算比例待 frog 定。 */
+    /** 附加费：按「每次生产除推理费用外额外加 3 到 5 美分」取上限，积分与美分换算比例待定。 */
     static final int SURCHARGE_CREDITS = 5;
     /** 推理费预估下限，用于受理时预扣；具体数值是开放项，待 frog 定积分口径后调整。 */
     static final int INFERENCE_FLOOR_CREDITS = 20;
@@ -61,7 +61,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final String ERR_RUN_FAILED = "GENERATION_RUN_FAILED";
     private static final String ERR_TASK_TIMEOUT = "TASK_TIMEOUT";
     private static final String ERR_TASK_NOT_FOUND = "TASK_NOT_FOUND";
-    /** 后端故障（读余额、读运行状态等基础设施错误），与业务拒绝分开（wang CR 口径第 2 条）。 */
+    /** 后端故障（读余额、读运行状态等基础设施错误），与业务拒绝分开。 */
     private static final String ERR_INTERNAL = "INTERNAL";
 
     private final AuthValidationClient authValidationClient;
@@ -281,7 +281,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
             return getQueryError(ERR_UNAUTHENTICATED, "session token invalid: " + auth.getMessage());
         }
         GenerationTaskEntity task = taskMapper.findById(request.getTaskId());
-        // 属主校验：任务只对本主可见，查别人的任务与查不存在的任务同一应答（wang CR 建议第 1 条）。
+        // 属主校验：任务只对本主可见，查别人的任务与查不存在的任务同一应答。
         if (task == null || !auth.getUserId().equals(task.getUserId())) {
             return getQueryError(ERR_TASK_NOT_FOUND, "task not found: " + request.getTaskId());
         }
@@ -323,7 +323,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     }
 
     /**
-     * 按运行实态给 RUNNING 任务置终态并结算（结算三档，拍板事项第 6 条「按已消耗结算」）：
+     * 按运行实态给 RUNNING 任务置终态并结算（结算三档，按已消耗结算）：
      * 运行成功（COMPLETED/PARTIAL）实结 = 已消耗 + 附加费；运行失败按已消耗实结；
      * 超规格时限置 TASK_TIMEOUT，按状态摘要里已消耗实结，并尽力取消运行（不再继续烧积分）。
      * 已消耗的权威源是 getStatus 返回的 total_credits_consumed，与主仓库结算管线同源；

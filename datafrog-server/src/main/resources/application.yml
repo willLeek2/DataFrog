@@ -1,7 +1,7 @@
 spring:
   application:
     name: datafrog-server
-  # PostgreSQL 数据源（014-data-01 数据对象存储模块启用；环境变量由部署环境注入，
+  # PostgreSQL 数据源（数据对象存储模块启用；环境变量由部署环境注入，
   # 形态与 alphafrog 各业务服务一致）。元数据建表脚本 db/datafrog-objectstore-v1.sql
   # 由部署链路在进程启动前执行，进程启动时 InitialDefinitionLoader 查表缺失即失败（fail-closed）。
   datasource:
@@ -10,7 +10,7 @@ spring:
     username: ${AF_DB_MAIN_USER}
     password: ${AF_DB_MAIN_PASSWORD}
 
-# 014-data-06：HTTP REST 入口端口（server.httpapi 包）。与 Dubbo tri 端口 50070 并存；
+# HTTP REST 入口端口（server.httpapi 包）。与 Dubbo tri 端口 50070 并存；
 # 边缘反向代理按路径把数据平台请求送到此端口。
 server:
   port: ${DATAFROG_HTTP_PORT:8070}
@@ -59,12 +59,12 @@ datafrog:
   # 相对路径按进程工作目录解析，生产由部署环境注入绝对路径。
   objectstore:
     data-root: ${DATAFROG_OBJECTSTORE_DATA_ROOT:data/objectstore}
-  # 014-data-02 过渡配置：主仓库鉴权校验 provider 落地前，本项为空（默认）时一切登录态判无效，
-  # 受理链路在第一跳拦下；泳道验收期间设为验收用户标识，任何非空 session_token 视为该用户通过。
-  # 014-data-06 起经热配置桥改为热配置优先、本环境变量在热配置缺键时回退（见下方 config.nacos）。
+  # 过渡配置：主仓库鉴权校验 provider 落地前，本项为空（默认）时一切登录态判无效，
+  # 受理链路在第一跳拦下；未接入真实鉴权的环境可设为验收用户标识，任何非空 session_token 视为该用户通过。
+  # 经热配置桥改为热配置优先、本环境变量在热配置缺键时回退（见下方 config.nacos）。
   auth:
     passthrough-user-id: ${DATAFROG_AUTH_PASSTHROUGH_USER_ID:}
-  # 014-data-06：语义索引接线（server.semanticindex 包）。Qdrant 复用 alphafrog 共享实例
+  # 语义索引接线（server.semanticindex 包）。Qdrant 复用 alphafrog 共享实例
   # （infra 的 shared-qdrant，gRPC 6334 经容器网络可达，无 API key），本平台用独立集合。
   # 向量化走 OpenAI 兼容端点（与主仓库 externalInfoService 的 EmbeddingApiClient 同口径），
   # 维度必须与集合维度一致。地址与集合名的运行时调整走下方热配置，环境变量在热配置缺键时回退。
@@ -76,7 +76,7 @@ datafrog:
     embedding-api-key: ${DATAFROG_EMBEDDING_API_KEY:}
     embedding-model: ${DATAFROG_EMBEDDING_MODEL:text-embedding-3-small}
     embedding-dim: ${DATAFROG_EMBEDDING_DIM:1024}
-  # 014-data-06：热配置桥（server.config 包，复制自主仓库 common 的 NacosConfigBridge，
+  # 热配置桥（server.config 包，复制自主仓库 common 的 NacosConfigBridge，
   # 属性前缀从 alphafrog.config.nacos 改为 datafrog.config.nacos）。组名生产 datafrog-config、
   # Beta 泳道 datafrog-beta-config（部署控制器注入 AF_CONFIG_NACOS_GROUP，登记动作知会运维）。
   # 订阅的运行时键写盘成 JSON 文件，消费方读不到文件时回退本文件里的环境变量默认值，

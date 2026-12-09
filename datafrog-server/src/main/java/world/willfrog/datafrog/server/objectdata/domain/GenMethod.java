@@ -1,6 +1,6 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 生成方式三值（规范篇第 14 节拟定词表，随 014-data-01 转正）：fetch、indicator、agent。 */
+/** 生成方式三值：fetch、indicator、agent。 */
 public enum GenMethod {
     FETCH("fetch"),
     INDICATOR("indicator"),

@@ -34,8 +34,8 @@ import java.util.zip.ZipOutputStream;
  * 存储形态：数据根（datafrog.objectstore.data-root，默认 data/objectstore）下按
  * <object_id>/v<version>/part-<六位序号>.parquet 分 part 存放；part 文件一旦写入永不改写，
  * 追加只新增 part（不可变快照的文件层落地）。全部列按 VARCHAR 存（v1 简化）：
- * 规范篇第 6 节缺失三态（NA/NULL/PENDING 占位字符串）因此可以原样穿透存储，
- * 类型化与数值校验留给生产侧（014-data-03）。
+ * 缺失三态（NA/NULL/PENDING 占位字符串）因此可以原样穿透存储，
+ * 类型化与数值校验由生产侧负责。
  *
  * 校验和口径（D5 + 第 11 节示例三）：每个 part 落盘时算自己的 sha256（写入后不变）；
  * 版本行 content_checksum = 当前全部 part 按文件名升序拼接的 sha256（随追加重算）；
@@ -44,11 +44,11 @@ import java.util.zip.ZipOutputStream;
  *
  * 导出（第 10 节）：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列（YYYY-MM-DD）自动附
  * YYYYMMDD 伴随列；单文件超上限则分片，每片独立带表头；声明 zip 时逐片打 zip；
- * 另附字段说明附表。单文件上限与反滥用限额联动（规范篇第 10 节【已定】条目），
- * 反滥用配置归 014-data-06，接线前先取 512MB 代码常量。
+ * 另附字段说明附表。单文件上限与反滥用限额联动，
+ * 反滥用配置由对外接口层负责，接线前先取 512MB 代码常量。
  *
- * v1 边界（已向 reviewer 报备）：导出时整个 CSV 在内存中分片，泳道验收对象（小体量）适用；
- * 中文字段名与单位的登记归 014-data-03，附表先留空列并注明去向。
+ * v1 边界：导出时整个 CSV 在内存中分片，小体量对象适用；
+ * 中文字段名与单位的登记由生产侧负责，附表先留空列并注明去向。
  */
 @Service
 public class ContentStorageService {
@@ -291,7 +291,7 @@ public class ContentStorageService {
         return sb.append(" FROM read_parquet(").append(parquetList).append(")").toString();
     }
 
-    /** 字段说明附表（第 10 节「字段名→中文→单位」）：中文名与单位待 014-data-03 登记后补齐。 */
+    /** 字段说明附表（「字段名→中文→单位」）：中文名与单位待生产侧登记后补齐。 */
     private String writeFieldNotes(Path exportDir, List<Path> parts) throws IOException {
         List<String> columns;
         try (Connection conn = duckdb()) {
@@ -304,7 +304,7 @@ public class ContentStorageService {
             sb.append(csvField(col)).append(',')
               .append(csvField("")).append(',')
               .append(csvField("")).append(',')
-              .append(csvField("中文名与单位由生产侧在 014-data-03 登记"))
+              .append(csvField("中文名与单位由生产侧登记"))
               .append('\n');
         }
         String fileName = "field_notes.csv";

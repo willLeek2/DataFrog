@@ -12,7 +12,7 @@ public final class ObjectStoreExceptions {
     private ObjectStoreExceptions() {
     }
 
-    /** 挂靠的语义定义不存在（规范篇第 2 节：生成与修改数据对象必须挂靠已有定义）。 */
+    /** 挂靠的语义定义不存在（生成与修改数据对象必须挂靠已有定义）。 */
     public static final class SemanticRefNotFoundException extends RuntimeException {
         public final List<String> missingRefs;
 

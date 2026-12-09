@@ -8,7 +8,7 @@ import org.springframework.context.ApplicationEvent;
  * <p>本地文件只是这份内容的磁盘缓存。加载器收到事件后必须立刻重读该文件，
  * 不能继续使用启动时挂载目录里那份种子，也不能再等下一轮定时轮询。</p>
  *
- * <p>014-data-06 自 alphafrog common 模块同名类复制（多项目约定：先复制、不急着公共化），
+ * <p>自 alphafrog common 模块同名类复制（多项目约定：先复制、暂不公共化），
  * 仅改包名。</p>
  */
 public class NacosLocalConfigWrittenEvent extends ApplicationEvent {

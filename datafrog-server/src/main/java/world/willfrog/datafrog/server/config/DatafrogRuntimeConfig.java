@@ -12,7 +12,7 @@ package world.willfrog.datafrog.server.config;
  */
 public class DatafrogRuntimeConfig {
 
-    /** 登录态直通用户标识（014-data-02 过渡配置的 hot 版）。 */
+    /** 登录态直通用户标识（过渡配置的热配置版本）。 */
     private String authPassthroughUserId;
 
     /** Qdrant 地址（gRPC 主机名）。 */
