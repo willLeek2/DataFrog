@@ -64,7 +64,7 @@ enum ErrorCode {
   TABLES_NOT_READY = 7;
   INVALID_ARGUMENT = 8;
   INTERNAL = 9;
- // 保留策略值非法，或保留策略尚未启用（保留策略启用前带非空值登记， ）。
+ // 保留策略值非法，或保留策略尚未启用（尚未启用时带非空值登记也返回此码）。
   RETENTION_POLICY_INVALID = 10;
 }
 
@@ -390,7 +390,7 @@ message GetDataObjectFreshnessResponse {
   ResultInfo result = 1;
  // 数据覆盖日期（当前 ACTIVE 版本行投影）。
   string coverage_end = 2;
- // 连续完整日（版本行两列，03 写入；两列都空表示还没有成功开市日或 03 尚未写入）。
+ // 连续完整日（版本行两列；两列都空表示还没有成功开市日或尚未写入）。
   string continuous_complete_date = 3;
  // 连续完整日之后有无空洞（两列都空时为假）。
   bool has_gap_after_watermark = 4;

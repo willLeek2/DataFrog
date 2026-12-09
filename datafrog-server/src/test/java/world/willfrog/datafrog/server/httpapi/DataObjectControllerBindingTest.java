@@ -14,7 +14,6 @@ import world.willfrog.datafrog.idl.SourceType;
 import world.willfrog.datafrog.idl.Visibility;
 import world.willfrog.datafrog.server.maintenance.ExportRateLimiter;
 import world.willfrog.datafrog.server.maintenance.MaintenanceAccessGuard;
-import world.willfrog.datafrog.server.objectdata.service.ArchiveFillService;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 import world.willfrog.datafrog.server.rpc.DataObjectServiceImpl;
 
@@ -50,8 +49,7 @@ class DataObjectControllerBindingTest {
                 mock(ExportFileSupport.class),
                 mock(ExportRateLimiter.class),
                 new ObjectMapper(),
-                mock(MaintenanceAccessGuard.class),
-                mock(ArchiveFillService.class));
+                mock(MaintenanceAccessGuard.class));
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
                 .setControllerAdvice(new GlobalExceptionHandler(new ProblemResponses(new ObjectMapper())))
                 .build();

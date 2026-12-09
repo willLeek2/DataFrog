@@ -4,7 +4,6 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -25,8 +24,6 @@ import world.willfrog.datafrog.idl.ErrorCode;
 import world.willfrog.datafrog.idl.ExportDataObjectRequest;
 import world.willfrog.datafrog.idl.ExportDataObjectResponse;
 import world.willfrog.datafrog.idl.ExportShard;
-import world.willfrog.datafrog.idl.Frequency;
-import world.willfrog.datafrog.idl.GenMethod;
 import world.willfrog.datafrog.idl.GetAvailabilityAssertionsRequest;
 import world.willfrog.datafrog.idl.GetAvailabilityAssertionsResponse;
 import world.willfrog.datafrog.idl.GetDataObjectFreshnessRequest;
@@ -35,17 +32,12 @@ import world.willfrog.datafrog.idl.GetDataObjectRequest;
 import world.willfrog.datafrog.idl.GetDataObjectResponse;
 import world.willfrog.datafrog.idl.ListDataObjectsRequest;
 import world.willfrog.datafrog.idl.ListDataObjectsResponse;
-import world.willfrog.datafrog.idl.RegisterDataObjectRequest;
-import world.willfrog.datafrog.idl.RegisterDataObjectResponse;
 import world.willfrog.datafrog.idl.ResultInfo;
-import world.willfrog.datafrog.idl.SemanticRef;
-import world.willfrog.datafrog.idl.SourceType;
 import world.willfrog.datafrog.idl.Visibility;
 import world.willfrog.datafrog.server.maintenance.ExportRateLimitedException;
 import world.willfrog.datafrog.server.maintenance.ExportRateLimiter;
 import world.willfrog.datafrog.server.maintenance.MaintenanceAccessGuard;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
-import world.willfrog.datafrog.server.objectdata.service.ArchiveFillService;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 import world.willfrog.datafrog.server.rpc.DataObjectServiceImpl;
@@ -85,7 +77,6 @@ public class DataObjectController {
     private final ExportRateLimiter exportRateLimiter;
     private final ObjectMapper objectMapper;
     private final MaintenanceAccessGuard maintenanceAccessGuard;
-    private final ArchiveFillService archiveFillService;
 
     public DataObjectController(DataObjectServiceImpl dataObjectService,
                                 DataObjectRegistryService registry,
@@ -94,8 +85,7 @@ public class DataObjectController {
                                 ExportFileSupport exportFiles,
                                 ExportRateLimiter exportRateLimiter,
                                 ObjectMapper objectMapper,
-                                MaintenanceAccessGuard maintenanceAccessGuard,
-                                ArchiveFillService archiveFillService) {
+                                MaintenanceAccessGuard maintenanceAccessGuard) {
         this.dataObjectService = dataObjectService;
         this.registry = registry;
         this.visibilityGuard = visibilityGuard;
@@ -104,7 +94,6 @@ public class DataObjectController {
         this.exportRateLimiter = exportRateLimiter;
         this.objectMapper = objectMapper;
         this.maintenanceAccessGuard = maintenanceAccessGuard;
-        this.archiveFillService = archiveFillService;
     }
 
  /**
@@ -362,29 +351,6 @@ public class DataObjectController {
         return stripResult(objectMapper.readTree(JsonFormat.printer().print(response)));
     }
 
-    /**
-     * POST /data-objects/archive：三参数归档。JSON 收表格序号、名称、说明。
-     * 服务端填充语义引用、主键、覆盖起止后走现有登记校验。
-     */
-    @PostMapping(value = "/data-objects/archive", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public JsonNode archive(@RequestBody JsonNode body, HttpServletRequest request) throws IOException {
-        String userId = AuthContext.requireUserId(request);
-        String tableId = firstNonBlank(body, "tableId", "table_id", "tableSerial", "table_serial");
-        String name = textField(body, "name");
-        String description = textField(body, "description");
-        DataObjectRegistryService.RegisterCommand cmd;
-        try {
-            cmd = archiveFillService.fill(userId, tableId, name, description);
-        } catch (ObjectStoreExceptions.InvalidArgumentException e) {
-            throw errorMapping.invalidArgument(e.getMessage());
-        }
-        RegisterDataObjectResponse response = dataObjectService.registerDataObject(toRegisterRequest(cmd));
-        if (!response.getResult().getOk()) {
-            throw errorMapping.fromResultInfo(response.getResult());
-        }
-        return objectMapper.readTree(JsonFormat.printer().print(response.getCard()));
-    }
-
     /** POST /data-objects/{id}/publish-request：属主可写，PRIVATE → PENDING_PUBLIC。 */
     @PostMapping("/data-objects/{objectId}/publish-request")
     public JsonNode publishRequest(@PathVariable String objectId, HttpServletRequest request) throws IOException {
@@ -534,53 +500,11 @@ public class DataObjectController {
         return name.toLowerCase(Locale.ROOT);
     }
 
-    private static String firstNonBlank(JsonNode body, String... keys) {
-        if (body == null || body.isNull()) {
-            return null;
-        }
-        for (String key : keys) {
-            if (!body.has(key) || body.get(key).isNull()) {
-                continue;
-            }
-            String value = body.get(key).asText();
-            if (value != null && !value.isBlank()) {
-                return value.trim();
-            }
-        }
-        return null;
-    }
-
     private static String textField(JsonNode body, String key) {
         if (body == null || !body.has(key) || body.get(key).isNull()) {
             return null;
         }
         String value = body.get(key).asText();
         return value == null || value.isBlank() ? null : value.trim();
-    }
-
-    private static RegisterDataObjectRequest toRegisterRequest(DataObjectRegistryService.RegisterCommand cmd) {
-        RegisterDataObjectRequest.Builder b = RegisterDataObjectRequest.newBuilder()
-                .setName(cmd.name())
-                .setDescription(cmd.description())
-                .setSourceType(SourceType.valueOf(cmd.sourceType().toUpperCase(Locale.ROOT)))
-                .setOwner(cmd.owner())
-                .setVisibility(Visibility.valueOf(cmd.visibility().toUpperCase(Locale.ROOT)))
-                .setCoverageScope(cmd.coverageScope() == null ? "" : cmd.coverageScope())
-                .setFrequency(Frequency.valueOf(cmd.frequency().toUpperCase(Locale.ROOT)))
-                .setGenMethod(GenMethod.valueOf(cmd.genMethod().toUpperCase(Locale.ROOT)))
-                .setGenTask(cmd.genTask() == null ? "" : cmd.genTask())
-                .addAllInputs(cmd.inputs() == null ? java.util.List.of() : cmd.inputs())
-                .addAllPrimaryKey(cmd.primaryKey() == null ? java.util.List.of() : cmd.primaryKey())
-                .setExportFormat(cmd.exportFormat() == null ? "" : cmd.exportFormat())
-                .setCompression(cmd.compression() == null ? "" : cmd.compression())
-                .setCoverageStart(cmd.coverageStart() == null ? "" : cmd.coverageStart())
-                .setCoverageEnd(cmd.coverageEnd() == null ? "" : cmd.coverageEnd())
-                .setCsvContent(ByteString.copyFrom(cmd.csvContent() == null ? new byte[0] : cmd.csvContent()));
-        if (cmd.semanticRefs() != null) {
-            for (var ref : cmd.semanticRefs()) {
-                b.addSemanticRefs(SemanticRef.newBuilder().setName(ref.name()).setVersion(ref.version()));
-            }
-        }
-        return b.build();
     }
 }

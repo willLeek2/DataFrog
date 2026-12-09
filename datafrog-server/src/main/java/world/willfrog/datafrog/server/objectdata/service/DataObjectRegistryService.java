@@ -78,10 +78,10 @@ public class DataObjectRegistryService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final Logger log = LoggerFactory.getLogger(DataObjectRegistryService.class);
 
- /** ReadObjectData 单页字节上限（M4 服务端钳制常量，1MB：请求超出取上限值）。 */
+ /** ReadObjectData 单页字节上限（1MB：请求超出取上限值）。 */
     static final int MAX_READ_PAGE_BYTES = 1024 * 1024;
 
- /** depends_on 递归深度上限（M2：深度到 10 仍需递归时只判那一条不通过）。 */
+ /** depends_on 递归深度上限（深度到 10 仍需递归时只判那一条不通过）。 */
     private static final int MAX_DEPENDS_DEPTH = 10;
 
  /** 三个日期过滤条件的格式从轻校验（YYYY-MM-DD：库内 TEXT 日期同字典序即时间序，按字符串比较）。 */
@@ -364,7 +364,7 @@ public class DataObjectRegistryService {
         });
         // 删除时同步摘除向量点：软删事务完成后调
  // deleteByObjectId；失败只记 error 日志并计入失败计数，不推翻删除事实——向量点
- // 残留由重建入口对账清理（D9），删除本身不能被索引可用性绑架。出处规则（
+ // 残留由重建入口对账清理，删除本身不能被索引可用性绑架。出处规则（
  // 定稿）：删除不级联派生对象引用，对象行永久保留作墓碑；检索面消失、档案面永存。
         deleteIndexQuietly(objectId);
     }
@@ -438,7 +438,7 @@ public class DataObjectRegistryService {
     public record AssertionsView(AssertionStatus status, List<AssertionOutcome> details) {
     }
 
- /** 断言汇总现算入口（M2）：卡片投影与 freshness 摘要用；逐条详单走 {@link #assertionsOf}。 */
+ /** 断言汇总现算入口：卡片投影与 freshness 摘要用；逐条详单走 {@link #assertionsOf}。 */
     public AssertionStatus assertionStatusOf(String objectId) {
         return statusOf(objectId, new HashSet<>(), 0, new HashMap<>(), null);
     }
@@ -451,16 +451,16 @@ public class DataObjectRegistryService {
         return new AssertionsView(status, details);
     }
 
- /** freshness 应答视图（M3）。note 文案按 D3 统一句；日期有值且无空洞时为空串。 */
+ /** freshness 应答视图。note 文案按三种情形统一；日期有值且无空洞时为空串。 */
     public record FreshnessView(String coverageEnd, String continuousCompleteDate, boolean hasGapAfterWatermark,
                                 String note, AssertionStatus assertionStatus) {
     }
 
  /**
- * freshness 查询（M3 三种情形）。连续完整日两列由 03 写入、04 只读：
+ * freshness 查询三种情形。连续完整日两列由登记、追加、升版写入，查询路径只读：
  * 两列都空→日期空、has_gap 假、note「还没有连续完整日」；日期有值且 has_gap 假→返回日期、
  * 不附补数说明；日期有值且 has_gap 真→note 说明下一轮从连续完整日的下一个开市日起补
- * （消费方按 01302 的开市日日历自算具体日，应答不带推算出的补数日）。
+ * （消费方按开市日日历自算具体日，应答不带推算出的补数日）。
  */
     public FreshnessView freshness(String objectId) {
         requireVisible(objectId);
@@ -490,7 +490,7 @@ public class DataObjectRegistryService {
     }
 
  /**
- * 按版本读已入库内容的一段字节（M4，对象数据进沙箱的主通道）。只读不写：不重算数据覆盖事实、
+ * 按版本读已入库内容的一段字节（对象数据进沙箱的主通道）。只读不写：不重算数据覆盖事实、
  * 不触碰导出目录（导出仍走 ExportDataObject）。version 空/0 解析为当前 ACTIVE 版本；
  * page_size 服务端钳制（<=0 取默认、超出取上限，均 {@link #MAX_READ_PAGE_BYTES}）；
  * 游标编码 (part_index, byte_offset)；part 按文件名升序（与版本行 content_checksum 的拼接
@@ -564,7 +564,7 @@ public class DataObjectRegistryService {
 
  /**
  * 删除时同步摘除向量点的静默封装：失败只记日志并计数，
- * 不推翻删除事实；残留点由重建入口（D9）对账清理。
+ * 不推翻删除事实；残留点由重建入口对账清理。
  */
     private void deleteIndexQuietly(String objectId) {
         try {
@@ -601,7 +601,7 @@ public class DataObjectRegistryService {
     }
 
  /**
- * 断言汇总现算（M2 全语义），结果不落库。path 为当前依赖链上的对象集合（本方法内会把
+ * 断言汇总现算，结果不落库。path 为当前依赖链上的对象集合（本方法内会把
  * 本对象加进去再评 depends_on，自依赖即环）；depth 为本对象在链上的深度（根=0）；
  * memo 为本请求内的按 object_id 记忆化（list 过滤与卡投影共用同一份）。
  * 未登记断言=NO_ASSERTIONS；各条独立判定后全过=PASS、部分=PARTIAL、全不过=FAIL。

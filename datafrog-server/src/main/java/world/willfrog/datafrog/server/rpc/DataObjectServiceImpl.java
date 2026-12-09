@@ -48,11 +48,13 @@ import world.willfrog.datafrog.idl.SourceType;
 import world.willfrog.datafrog.idl.Visibility;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
 import world.willfrog.datafrog.server.objectdata.repo.SemanticDefinitionRow;
+import world.willfrog.datafrog.server.objectdata.service.ArchiveFillService;
 import world.willfrog.datafrog.server.objectdata.service.ContentStorageService;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 import world.willfrog.datafrog.server.objectdata.service.SemanticDefinitionService;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -73,38 +75,77 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
 
     private final DataObjectRegistryService registry;
     private final SemanticDefinitionService definitions;
+    private final ArchiveFillService archiveFill;
 
-    public DataObjectServiceImpl(DataObjectRegistryService registry, SemanticDefinitionService definitions) {
+    public DataObjectServiceImpl(DataObjectRegistryService registry, SemanticDefinitionService definitions,
+                                 ArchiveFillService archiveFill) {
         this.registry = registry;
         this.definitions = definitions;
+        this.archiveFill = archiveFill;
     }
 
     @Override
     public RegisterDataObjectResponse registerDataObject(RegisterDataObjectRequest request) {
         try {
+            String source = srcValue(request.getSourceType());
+            String visibility = visValue(request.getVisibility());
+            String genMethod = genValue(request.getGenMethod());
+            byte[] csv = request.getCsvContent().toByteArray();
+            List<world.willfrog.datafrog.server.objectdata.domain.SemanticRef> refs = new ArrayList<>();
+            for (var r : request.getSemanticRefsList()) {
+                refs.add(new world.willfrog.datafrog.server.objectdata.domain.SemanticRef(r.getName(), r.getVersion()));
+            }
+            List<String> primaryKey = new ArrayList<>(request.getPrimaryKeyList());
+            String coverageScope = request.getCoverageScope();
+            String coverageStart = request.getCoverageStart();
+            String coverageEnd = request.getCoverageEnd();
+            String frequency = request.getFrequency() == Frequency.FREQUENCY_UNKNOWN
+                    ? null : freqValue(request.getFrequency());
+            if ("user".equals(source) && csv.length > 0) {
+                ArchiveFillService.CsvDefaults defaults = archiveFill.defaultsFromCsv(csv);
+                if (refs.isEmpty()) {
+                    refs = new ArrayList<>(defaults.semanticRefs());
+                }
+                if (primaryKey.isEmpty()) {
+                    primaryKey = new ArrayList<>(defaults.primaryKey());
+                }
+                if (coverageScope == null || coverageScope.isBlank()) {
+                    coverageScope = defaults.coverageScope();
+                }
+                if (coverageStart == null || coverageStart.isBlank()) {
+                    coverageStart = defaults.coverageStart();
+                }
+                if (coverageEnd == null || coverageEnd.isBlank()) {
+                    coverageEnd = defaults.coverageEnd();
+                }
+                if (frequency == null) {
+                    frequency = defaults.frequency();
+                }
+            }
+            if (frequency == null) {
+                throw new ObjectStoreExceptions.ConventionViolationException(
+                        "frequency 未声明（词表：daily | single_period）");
+            }
             var cmd = new DataObjectRegistryService.RegisterCommand(
                     request.getName(),
                     request.getDescription(),
-                    srcValue(request.getSourceType()),
+                    source,
                     request.getOwner(),
-                    visValue(request.getVisibility()),
-                    request.getSemanticRefsList().stream()
-                            .map(r -> new world.willfrog.datafrog.server.objectdata.domain.SemanticRef(
-                                    r.getName(), r.getVersion()))
-                            .toList(),
-                    request.getCoverageScope(),
-                    freqValue(request.getFrequency()),
-                    genValue(request.getGenMethod()),
+                    visibility,
+                    refs,
+                    coverageScope,
+                    frequency,
+                    genMethod,
                     request.getGenTask(),
                     request.getInputsList(),
-                    request.getPrimaryKeyList(),
+                    primaryKey,
                     adjValue(request.getAdjustment()),
                     ccyValue(request.getCcy()),
                     request.getExportFormat(),
                     request.getCompression(),
-                    request.getCoverageStart(),
-                    request.getCoverageEnd(),
-                    request.getCsvContent().toByteArray(),
+                    coverageStart,
+                    coverageEnd,
+                    csv,
                     request.getAssertionsList().stream()
                             .map(a -> new world.willfrog.datafrog.server.objectdata.domain.AssertionSpec(
                                     a.getType(), a.getDateValue(), a.getCountValue(), a.getDependsOnList()))

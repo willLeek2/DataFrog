@@ -52,8 +52,7 @@ dubbo:
 # LaneContext，出站过滤器再写成这一次调用的 dubbo.tag。测试环境 datafrog-server 须打开。
 
 # DataFrog 平台自有配置统一收在唯一一个顶层 datafrog 块下。
-# 注意：YAML 顶层键重复时后块会整盖前块，01 与 02 曾各写一个顶层 datafrog 块
-# （objectstore 块被 auth 块整盖，靠 @Value 默认值才没出事），06 起合并为一块。
+# YAML 顶层键重复时后块会整盖前块，因此对象存储、鉴权与泳道配置写在同一块内。
 datafrog:
   # 数据对象存储：内容（Parquet part 与导出文件）的数据根目录，
   # 相对路径按进程工作目录解析，生产由部署环境注入绝对路径。
