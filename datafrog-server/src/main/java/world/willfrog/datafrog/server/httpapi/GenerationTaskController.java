@@ -16,7 +16,9 @@ import world.willfrog.datafrog.idl.CreateGenerationTaskRequest;
 import world.willfrog.datafrog.idl.CreateGenerationTaskResponse;
 import world.willfrog.datafrog.idl.GetGenerationTaskRequest;
 import world.willfrog.datafrog.idl.GetGenerationTaskResponse;
+import world.willfrog.datafrog.server.maintenance.MaintenanceAccessGuard;
 import world.willfrog.datafrog.server.task.GenerationTaskServiceImpl;
+import world.willfrog.datafrog.server.task.GenerationTaskServiceImpl.ReviewGenerationTaskResponse;
 
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -39,13 +41,16 @@ public class GenerationTaskController {
     private final GenerationTaskServiceImpl generationTaskService;
     private final ErrorMapping errorMapping;
     private final ObjectMapper objectMapper;
+    private final MaintenanceAccessGuard maintenanceAccessGuard;
 
     public GenerationTaskController(GenerationTaskServiceImpl generationTaskService,
                                     ErrorMapping errorMapping,
-                                    ObjectMapper objectMapper) {
+                                    ObjectMapper objectMapper,
+                                    MaintenanceAccessGuard maintenanceAccessGuard) {
         this.generationTaskService = generationTaskService;
         this.errorMapping = errorMapping;
         this.objectMapper = objectMapper;
+        this.maintenanceAccessGuard = maintenanceAccessGuard;
     }
 
     @PostMapping(value = "/generation-tasks", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -86,6 +91,21 @@ public class GenerationTaskController {
         return toJson(response);
     }
 
+    /**
+     * 管理员审核入库。登录过滤器已写入用户；空名单时 requireAdmin 返回 403 MAINTENANCE_FORBIDDEN。
+     * APPROVE 把校验通过的产物登记为数据对象；REJECT 保持任务终态、不登记。
+     */
+    @PostMapping(value = "/generation-tasks/{taskId}/review", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public JsonNode review(@PathVariable String taskId, @RequestBody ReviewBody body, HttpServletRequest request) {
+        maintenanceAccessGuard.requireAdmin(AuthContext.requireUserId(request));
+        ReviewGenerationTaskResponse response = generationTaskService.reviewGenerationTask(
+                taskId, body == null ? "" : body.decision());
+        if (response.errorCode() != null && !response.errorCode().isEmpty()) {
+            throw errorMapping.fromTaskErrorCode(response.errorCode(), response.errorMessage());
+        }
+        return objectMapper.valueToTree(response);
+    }
+
     private JsonNode toJson(Message message) throws IOException {
         return objectMapper.readTree(JsonFormat.printer().print(message));
     }
@@ -99,5 +119,8 @@ public class GenerationTaskController {
             @JsonAlias("target_object_name") String targetObjectName,
             @JsonAlias("spec_json") String specJson,
             @JsonAlias("client_request_id") String clientRequestId) {
+    }
+
+    record ReviewBody(String decision) {
     }
 }

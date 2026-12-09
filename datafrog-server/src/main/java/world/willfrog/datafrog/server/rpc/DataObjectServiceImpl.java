@@ -174,7 +174,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         try {
             int offset = offsetOf(request.getPageToken());
             int size = pageSizeOf(request.getPageSize());
- // 过滤组全留空=01 纯分页行为（直查 listActive）；有任一条件走过滤面。
+ // 过滤组全留空走 listActive（ACTIVE 且 public 或 system）；有任一条件走过滤面。
  // 断言状态过滤在 service 层现算（结论不落库），token 仍是偏移量、不编码过滤条件。
             DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
                     request.getFilterSemanticName(),
@@ -465,7 +465,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
     private static String visValue(Visibility v) {
         if (v == Visibility.VISIBILITY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "visibility 未声明（词表：private | owner_visible）");
+                    "visibility 未声明（词表：private | owner_visible | public | pending_public）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }

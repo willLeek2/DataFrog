@@ -107,6 +107,8 @@ enum Visibility {
   VISIBILITY_UNKNOWN = 0;
   PRIVATE = 1;
   OWNER_VISIBLE = 2;
+  PUBLIC = 3;
+  PENDING_PUBLIC = 4;
 }
 
 // 可用性断言汇总。卡片与详单应答用它；过滤组里 UNKNOWN=不加该条件。

@@ -100,11 +100,13 @@ public class ModificationRegistrationService {
                         registeredVersion, other == null ? null : other.getRegisteredVersion());
                 return;
             }
- // TODO 第二波接线：CreateNewVersion 成功后调用对象存储层的两列重算方法
- // （连续完整数据日 continuous_complete_date / has_gap_after_watermark，单一实现归 03
- // 编写、本体在对象存储服务层），成功后置 columns_confirmed=TRUE；重试粒度是对同一
- // 版本号再调重算方法、不再次升版；查询路径做惰性补列。03 未落地前等待，不自建第二
- // 处实现（ 方法契约五条）。
+            try {
+                registryService.recomputeContinuousComplete(task.getBaseObjectId());
+                taskMapper.markColumnsConfirmed(task.getId());
+            } catch (RuntimeException recomputeFailed) {
+                log.warn("升版已生效，连续完整交易日重算失败 task={} objectId={}: {}",
+                        task.getId(), task.getBaseObjectId(), recomputeFailed.getMessage());
+            }
         } catch (ObjectStoreExceptions.ObjectNotFoundException e) {
             fail(task, ERR_BASE_SUPERSEDED, "基准对象已不存在或已删除（受理时存在），不升版");
         } catch (ObjectStoreExceptions.ExpectedBaseSupersededException e) {

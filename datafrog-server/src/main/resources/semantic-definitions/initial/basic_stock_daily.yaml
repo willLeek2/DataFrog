@@ -1,0 +1,28 @@
+schemaVersion: "1"
+methodId: finance.equity.basic_stock_daily
+version: 1.0.0
+displayName: 基础股票日线
+definition: 股票按交易日排列的基础日线行情表，含代码、日期与价格成交量等列
+resolverHints:
+  aliases: [基础股票日线, 日线行情, 股票日线]
+  commonPhrases: [这只股票每天的开高低收, 日线行情表]
+  clarificationDimensions:
+    - id: tsCodeAndRange
+      question: 哪只标的、从哪个交易日到哪个交易日
+parameters:
+  tsCode:
+    type: string
+    required: true
+    meaning: 股票代码
+  tradeDate:
+    type: string
+    required: true
+    meaning: 交易日，YYYY-MM-DD
+conventions:
+  finance.equity.daily:
+    periodMeaning: 交易日
+    narrativeTemplate: 按交易日保存该标的的基础日线行情
+outputs:
+  - {name: daily_bar, unit: row, description: 基础股票日线一行, displayFormat: table}
+sourceRefs:
+  - method-knowledge:finance.equity.basic_stock_daily@1.0.0

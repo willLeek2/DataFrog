@@ -56,9 +56,15 @@ public class ErrorMapping {
             case "CREDIT_INSUFFICIENT" -> new ApiException(HttpStatus.PAYMENT_REQUIRED, "INSUFFICIENT_CREDITS", detail);
             case "INVALID_SPEC" -> new ApiException(HttpStatus.BAD_REQUEST, "INVALID_ARGUMENT", detail);
             case "GENERATION_IN_PROGRESS" -> new ApiException(HttpStatus.CONFLICT, "TASK_STATE_CONFLICT", detail);
+            case "GENERATION_PRODUCT_INVALID" -> new ApiException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "CONVENTION_VIOLATION", detail);
+            case "GENERATION_REGISTRATION_FAILED" -> new ApiException(HttpStatus.BAD_GATEWAY,
+                    "RUN_FAILED", detail);
             case "GENERATION_LAUNCH_FAILED" -> new ApiException(HttpStatus.BAD_GATEWAY, "RUN_LAUNCH_FAILED", detail);
             case "GENERATION_RUN_FAILED" -> new ApiException(HttpStatus.BAD_GATEWAY, "RUN_FAILED", detail);
             case "TASK_TIMEOUT" -> new ApiException(HttpStatus.CONFLICT, "TASK_TIMEOUT", detail);
+            case "AUTH_VALIDATION_UNAVAILABLE" -> new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTH_VALIDATION_UNAVAILABLE", detail);
             case "INTERNAL" -> internal();
             default -> unknown("task", errorCode);
         };
@@ -85,10 +91,12 @@ public class ErrorMapping {
             case "MODIFICATION_TARGET_NOT_FOUND" -> new ApiException(HttpStatus.NOT_FOUND,
                     "MODIFICATION_TARGET_NOT_FOUND", detail);
             case "FORBIDDEN_VISIBILITY" -> new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN_VISIBILITY", detail);
-            case "MODIFICATION_IN_PROGRESS" -> new ApiException(HttpStatus.CONFLICT, "MODIFICATION_IN_PROGRESS", detail);
+            case "MODIFICATION_IN_PROGRESS" -> new ApiException(HttpStatus.CONFLICT, "TASK_STATE_CONFLICT", detail);
             case "MODIFICATION_LAUNCH_FAILED" -> new ApiException(HttpStatus.BAD_GATEWAY, "RUN_LAUNCH_FAILED", detail);
             case "MODIFICATION_RUN_FAILED" -> new ApiException(HttpStatus.BAD_GATEWAY, "RUN_FAILED", detail);
             case "MODIFICATION_TASK_TIMEOUT" -> new ApiException(HttpStatus.CONFLICT, "TASK_TIMEOUT", detail);
+            case "AUTH_VALIDATION_UNAVAILABLE" -> new ApiException(HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTH_VALIDATION_UNAVAILABLE", detail);
             case "INTERNAL" -> internal();
             default -> unknown("modification-task", errorCode);
         };

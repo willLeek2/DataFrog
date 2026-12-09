@@ -25,8 +25,8 @@ import java.util.stream.Collectors;
  * GET 而不是 POST：查询幂等只读、无副作用；查询文本经 URL 编码传输是标准做法。
  *
  * 执行序：search(q, limit 的两倍) → 按命中 object_id 批量回表查登记卡 → 逐卡过滤
- * （状态 ACTIVE 且可见性经 VisibilityGuard）→ 截取前 limit 条。多取一倍再过滤，是因为
- * 可见性过滤会淘汰一部分命中；过滤后剩下的不足请求条数时，就返回这不足的一页，不为
+ * （状态 ACTIVE 且可读经 VisibilityGuard）→ 截取前 limit 条。多取一倍再过滤，是因为
+ * 可读过滤会淘汰一部分命中；过滤后剩下的不足请求条数时，就返回这不足的一页，不为
  * 凑数继续翻向量库。
  *
  * 可见性以数据库登记卡为准，不用向量点载荷里的 owner/visibility 快照——载荷是写入
@@ -97,7 +97,7 @@ public class SemanticSearchController {
             if (row == null || !"ACTIVE".equals(row.status())) {
                 continue;
             }
-            if (!visibilityGuard.isVisible(row.owner(), userId)) {
+            if (!visibilityGuard.isReadable(row.owner(), userId, row.visibility(), row.sourceType())) {
                 continue;
             }
             ObjectNode item = items.addObject();

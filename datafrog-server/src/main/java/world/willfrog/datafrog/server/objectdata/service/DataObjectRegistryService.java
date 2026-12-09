@@ -10,6 +10,7 @@ import world.willfrog.datafrog.server.objectdata.domain.AssertionStatus;
 import world.willfrog.datafrog.server.objectdata.domain.CatalogAction;
 import world.willfrog.datafrog.server.objectdata.domain.DataObject;
 import world.willfrog.datafrog.server.objectdata.domain.SemanticRef;
+import world.willfrog.datafrog.server.objectdata.repo.BackfillDayMapper;
 import world.willfrog.datafrog.server.objectdata.repo.CatalogRecordMapper;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
@@ -30,9 +31,9 @@ import java.util.regex.Pattern;
 /**
  * 数据对象登记门面。
  *
- * 写入次序（登记/升版）：挂靠校验→约定校验→内容先落盘（Parquet part）→元数据一个事务内落库
- * （对象行/版本行/台账）→元数据失败时尽力删掉已落盘文件。内容先行的原因：反过来会出现
- * 「有登记卡无数据」的假对象；孤儿文件可被清理，假对象会污染台账。
+ * 写入次序（登记/升版/追加）：挂靠校验→约定校验→CSV 写成同卷暂存（不以 `.parquet` 结尾）
+ * →对象行 FOR UPDATE 短事务内按 part_count+1 原子改名并推进水位→失败时删暂存或已改名文件。
+ * 暂存先行避免「有登记卡无数据」；序号在锁内分配，读方只认 `part-NNNNNN.parquet`。
  *
  * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权归 对外接口层），
  * v1 以 owner 字段（登记）或 system（追加/升版/删除）记台账，登录接入后替换为真实调用方。
@@ -87,6 +88,7 @@ public class DataObjectRegistryService {
     private final DataObjectMapper objectMapper;
     private final DataObjectVersionMapper versionMapper;
     private final CatalogRecordMapper catalogMapper;
+    private final BackfillDayMapper backfillDayMapper;
     private final SemanticDefinitionService definitionService;
     private final ContentStorageService contentStore;
     private final ConventionValidator validator;
@@ -95,7 +97,8 @@ public class DataObjectRegistryService {
     private final TransactionTemplate tx;
 
     public DataObjectRegistryService(DataObjectMapper objectMapper, DataObjectVersionMapper versionMapper,
-                                     CatalogRecordMapper catalogMapper, SemanticDefinitionService definitionService,
+                                     CatalogRecordMapper catalogMapper, BackfillDayMapper backfillDayMapper,
+                                     SemanticDefinitionService definitionService,
                                      ContentStorageService contentStore, ConventionValidator validator,
                                      SemanticIndexService semanticIndex,
                                      SemanticIndexFailureCounter indexFailureCounter,
@@ -103,6 +106,7 @@ public class DataObjectRegistryService {
         this.objectMapper = objectMapper;
         this.versionMapper = versionMapper;
         this.catalogMapper = catalogMapper;
+        this.backfillDayMapper = backfillDayMapper;
         this.definitionService = definitionService;
         this.contentStore = contentStore;
         this.validator = validator;
@@ -137,54 +141,72 @@ public class DataObjectRegistryService {
 
         String id = generateId();
         String contentPath = id + "/v1";
-        ContentStorageService.StoredPart part = contentStore.writePart(contentPath, cmd.csvContent());
-        String aggregate = contentStore.contentChecksum(contentPath);
+        ContentStorageService.PendingPart pending = contentStore.writePendingPart(cmd.csvContent());
+        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
                 objectMapper.insert(toRow(cmd, id, now));
+                objectMapper.lockById(id);
                 versionMapper.insert(id, 1, "", null, cmd.coverageStart(), contentPath, now);
-                versionMapper.advanceWatermark(id, 1, Jsons.jsonScalar(part.sha256()), part.rowCount(),
+                committed[0] = contentStore.commitPart(contentPath, pending, 1);
+                String aggregate = contentStore.contentChecksum(contentPath);
+                versionMapper.advanceWatermark(id, 1, Jsons.jsonScalar(committed[0].sha256()), committed[0].rowCount(),
                         cmd.coverageEnd(), aggregate, now);
                 catalogMapper.insert(id, CatalogAction.REGISTERED.name(), cmd.owner(),
-                        "登记 v1，1 个 part，" + part.rowCount() + " 行", now);
+                        "登记 v1，1 个 part，" + committed[0].rowCount() + " 行", now);
             });
         } catch (RuntimeException e) {
-            contentStore.deleteVersionDirQuietly(contentPath);
+            contentStore.deletePendingQuietly(pending);
+            if (committed[0] != null) {
+                contentStore.deleteVersionDirQuietly(contentPath);
+            }
             throw e;
         }
  // 语义索引写入点 REGISTERED：元数据事务成功后才写向量
-        upsertIndexQuietly(id, cmd.name(), cmd.description(), cmd.owner(), cmd.visibility());
+        upsertIndexQuietly(id, cmd.name(), cmd.description(), cmd.owner(), persistVisibility(cmd));
+        recomputeContinuousCompleteQuietly(id);
         return get(id);
     }
 
     public CardView append(String objectId, byte[] csvContent, String note) {
-        DataObjectRow object = requireVisible(objectId);
-        DataObjectVersionRow active = requireActiveVersion(objectId);
-        contentStore.assertSameColumns(active.contentPath(), csvContent);
-        ContentStorageService.StoredPart part = contentStore.writePart(active.contentPath(), csvContent);
-        String aggregate = contentStore.contentChecksum(active.contentPath());
-        String newCoverageEnd = maxCoverageEnd(active.coverageEnd(),
-                contentStore.maxDateInPart(active.contentPath(), part.fileName()));
+        requireVisible(objectId);
+        DataObjectVersionRow preview = requireActiveVersion(objectId);
+        contentStore.assertSameColumns(preview.contentPath(), csvContent);
+        ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
+        String pendingMaxDate = contentStore.maxDateInFile(pending.tempFile());
+        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
+        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
+                objectMapper.lockById(objectId);
+                DataObjectVersionRow active = requireActiveVersion(objectId);
+                int seq = active.partCount() + 1;
+                contentPathHolder[0] = active.contentPath();
+                committed[0] = contentStore.commitPart(active.contentPath(), pending, seq);
+                String aggregate = contentStore.contentChecksum(active.contentPath());
+                String newCoverageEnd = maxCoverageEnd(active.coverageEnd(), pendingMaxDate);
                 int updated = versionMapper.advanceWatermark(objectId, active.version(),
-                        Jsons.jsonScalar(part.sha256()), active.rowCount() + part.rowCount(),
+                        Jsons.jsonScalar(committed[0].sha256()), active.rowCount() + committed[0].rowCount(),
                         newCoverageEnd, aggregate, now);
                 if (updated != 1) {
- // 版本行已非 ACTIVE（并发升版封存），本次追加作废
                     throw new ObjectStoreExceptions.NoActiveVersionException(objectId);
                 }
                 catalogMapper.insert(objectId, CatalogAction.APPENDED.name(), "system",
-                        "追加 " + part.rowCount() + " 行" + (note == null || note.isBlank() ? "" : "：" + note), now);
+                        "追加 " + committed[0].rowCount() + " 行"
+                                + (note == null || note.isBlank() ? "" : "：" + note), now);
             });
         } catch (RuntimeException e) {
-            contentStore.deletePartQuietly(active.contentPath(), part.fileName());
+            contentStore.deletePendingQuietly(pending);
+            if (committed[0] != null && contentPathHolder[0] != null) {
+                contentStore.deletePartQuietly(contentPathHolder[0], committed[0].fileName());
+            }
             throw e;
         }
  // 追加不写语义索引：APPENDED 只动数据覆盖日期不动描述，
  // 重写向量是浪费
+        recomputeContinuousCompleteQuietly(objectId);
         return get(objectId);
     }
 
@@ -195,33 +217,43 @@ public class DataObjectRegistryService {
         }
         validator.validateCoverage(coverageStart, coverageEnd);
         DataObjectRow object = requireVisible(objectId);
-        DataObjectVersionRow active = requireActiveVersion(objectId);
-        int newVersion = Math.max(object.currentVersion(), active.version()) + 1;
-        if (versionMapper.get(objectId, newVersion) != null) {
-            throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersion);
-        }
-        String contentPath = objectId + "/v" + newVersion;
-        ContentStorageService.StoredPart part = contentStore.writePart(contentPath, csvContent);
-        String aggregate = contentStore.contentChecksum(contentPath);
+        ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
+        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
+        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
+                objectMapper.lockById(objectId);
+                DataObjectVersionRow active = requireActiveVersion(objectId);
+                DataObjectRow locked = objectMapper.getById(objectId);
+                int newVersion = Math.max(locked.currentVersion(), active.version()) + 1;
+                if (versionMapper.get(objectId, newVersion) != null) {
+                    throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersion);
+                }
+                String contentPath = objectId + "/v" + newVersion;
+                contentPathHolder[0] = contentPath;
                 versionMapper.supersede(objectId, active.version());
                 versionMapper.insert(objectId, newVersion, versionNote, active.version(), coverageStart,
                         contentPath, now);
-                versionMapper.advanceWatermark(objectId, newVersion, Jsons.jsonScalar(part.sha256()),
-                        part.rowCount(), coverageEnd, aggregate, now);
+                committed[0] = contentStore.commitPart(contentPath, pending, 1);
+                String aggregate = contentStore.contentChecksum(contentPath);
+                versionMapper.advanceWatermark(objectId, newVersion, Jsons.jsonScalar(committed[0].sha256()),
+                        committed[0].rowCount(), coverageEnd, aggregate, now);
                 objectMapper.updateCurrentVersion(objectId, newVersion, now);
                 catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
                         "升版 v" + active.version() + "→v" + newVersion + "：" + versionNote, now);
             });
         } catch (RuntimeException e) {
-            contentStore.deleteVersionDirQuietly(contentPath);
+            contentStore.deletePendingQuietly(pending);
+            if (contentPathHolder[0] != null) {
+                contentStore.deleteVersionDirQuietly(contentPathHolder[0]);
+            }
             throw e;
         }
  // 语义索引写入点 MODIFIED：当前升版不改名字与描述，
  // 本次写入是同内容幂等刷新；挂在这里是为了将来出现改描述的升版路径时不用补挂点
         upsertIndexQuietly(objectId, object.name(), object.description(), object.owner(), object.visibility());
+        recomputeContinuousCompleteQuietly(objectId);
         return get(objectId);
     }
 
@@ -242,43 +274,81 @@ public class DataObjectRegistryService {
         }
         validator.validateCoverage(coverageStart, coverageEnd);
         DataObjectRow object = requireVisible(objectId);
-        DataObjectVersionRow active = requireActiveVersion(objectId);
-        if (active.version() != expectedBaseVersion) {
-            throw new ObjectStoreExceptions.ExpectedBaseSupersededException(objectId, expectedBaseVersion, active.version());
+        DataObjectVersionRow preview = requireActiveVersion(objectId);
+        if (preview.version() != expectedBaseVersion) {
+            throw new ObjectStoreExceptions.ExpectedBaseSupersededException(
+                    objectId, expectedBaseVersion, preview.version());
         }
-        int newVersionNo = Math.max(object.currentVersion(), active.version()) + 1;
-        if (versionMapper.get(objectId, newVersionNo) != null) {
-            throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersionNo);
-        }
-        String contentPath = objectId + "/v" + newVersionNo;
-        ContentStorageService.StoredPart part = contentStore.writePart(contentPath, csvContent);
-        String aggregate = contentStore.contentChecksum(contentPath);
+        ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
+        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
+        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
- // 守卫放进事务内：写版本行之前再核对一次当前有效版本仍是基准版本
- // 预读（方法开头）到落库之间被人升版的窗口在这里被拦住
+                objectMapper.lockById(objectId);
                 DataObjectVersionRow current = requireActiveVersion(objectId);
                 if (current.version() != expectedBaseVersion) {
                     throw new ObjectStoreExceptions.ExpectedBaseSupersededException(
                             objectId, expectedBaseVersion, current.version());
                 }
+                DataObjectRow locked = objectMapper.getById(objectId);
+                int newVersionNo = Math.max(locked.currentVersion(), current.version()) + 1;
+                if (versionMapper.get(objectId, newVersionNo) != null) {
+                    throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersionNo);
+                }
+                String contentPath = objectId + "/v" + newVersionNo;
+                contentPathHolder[0] = contentPath;
                 versionMapper.supersede(objectId, current.version());
                 versionMapper.insert(objectId, newVersionNo, versionNote, current.version(), coverageStart,
                         contentPath, now);
-                versionMapper.advanceWatermark(objectId, newVersionNo, Jsons.jsonScalar(part.sha256()),
-                        part.rowCount(), coverageEnd, aggregate, now);
+                committed[0] = contentStore.commitPart(contentPath, pending, 1);
+                String aggregate = contentStore.contentChecksum(contentPath);
+                versionMapper.advanceWatermark(objectId, newVersionNo, Jsons.jsonScalar(committed[0].sha256()),
+                        committed[0].rowCount(), coverageEnd, aggregate, now);
                 objectMapper.updateCurrentVersion(objectId, newVersionNo, now);
                 catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
                         "升版 v" + current.version() + "→v" + newVersionNo + "：" + versionNote, now);
             });
         } catch (RuntimeException e) {
-            contentStore.deleteVersionDirQuietly(contentPath);
+            contentStore.deletePendingQuietly(pending);
+            if (contentPathHolder[0] != null) {
+                contentStore.deleteVersionDirQuietly(contentPathHolder[0]);
+            }
             throw e;
         }
  // 语义索引写入点 MODIFIED（与 newVersion 同一挂点理由）
         upsertIndexQuietly(objectId, object.name(), object.description(), object.owner(), object.visibility());
+        recomputeContinuousCompleteQuietly(objectId);
         return get(objectId);
+    }
+
+    public CardView requestPublish(String objectId) {
+        DataObjectRow row = requireVisible(objectId);
+        if (!world.willfrog.datafrog.server.objectdata.domain.Visibility.PRIVATE.value().equals(row.visibility())) {
+            throw new ObjectStoreExceptions.InvalidArgumentException(
+                    "只有 private 对象可以申请公开，当前可见性: " + row.visibility());
+        }
+        return writeVisibility(row, world.willfrog.datafrog.server.objectdata.domain.Visibility.PENDING_PUBLIC.value());
+    }
+
+    public CardView reviewPublish(String objectId, boolean approve) {
+        DataObjectRow row = requireVisible(objectId);
+        if (!world.willfrog.datafrog.server.objectdata.domain.Visibility.PENDING_PUBLIC.value()
+                .equals(row.visibility())) {
+            throw new ObjectStoreExceptions.InvalidArgumentException(
+                    "只有 pending_public 对象可以审核，当前可见性: " + row.visibility());
+        }
+        String next = approve
+                ? world.willfrog.datafrog.server.objectdata.domain.Visibility.PUBLIC.value()
+                : world.willfrog.datafrog.server.objectdata.domain.Visibility.PRIVATE.value();
+        return writeVisibility(row, next);
+    }
+
+    private CardView writeVisibility(DataObjectRow row, String visibility) {
+        long now = System.currentTimeMillis();
+        objectMapper.updateVisibility(row.id(), visibility, now);
+        upsertIndexQuietly(row.id(), row.name(), row.description(), row.owner(), visibility);
+        return get(row.id());
     }
 
     public void delete(String objectId) {
@@ -300,6 +370,11 @@ public class DataObjectRegistryService {
         DataObjectVersionRow active = requireActiveVersion(objectId);
         return new CardView(toDomain(object), active.rowCount(), active.coverageStart(),
                 active.coverageEnd(), active.contentChecksum(), assertionStatusOf(objectId));
+    }
+
+    public String activeContentPath(String objectId) {
+        requireVisible(objectId);
+        return requireActiveVersion(objectId).contentPath();
     }
 
     public record ListPage(List<CardView> cards, long total) {
@@ -386,6 +461,10 @@ public class DataObjectRegistryService {
     public FreshnessView freshness(String objectId) {
         requireVisible(objectId);
         DataObjectVersionRow active = requireActiveVersion(objectId);
+        if (active.continuousCompleteDate() == null && active.hasGapAfterWatermark() == null) {
+            recomputeContinuousCompleteQuietly(objectId);
+            active = requireActiveVersion(objectId);
+        }
         String date = active.continuousCompleteDate();
         boolean gap = Boolean.TRUE.equals(active.hasGapAfterWatermark());
         String note;
@@ -673,6 +752,79 @@ public class DataObjectRegistryService {
         return partIndex + ":" + byteOffset;
     }
 
+    /**
+     * 查询路径惰性补算：两列都是空才重算。已经写过（含空串日期）的版本不再动。
+     */
+    public void recomputeContinuousCompleteIfBlank(String objectId) {
+        DataObjectVersionRow active = versionMapper.getActive(objectId);
+        if (active == null) {
+            return;
+        }
+        if (active.continuousCompleteDate() != null || active.hasGapAfterWatermark() != null) {
+            return;
+        }
+        recomputeContinuousComplete(objectId);
+    }
+
+    /**
+     * 按补数计划日重算连续完整交易日两列。覆盖区间内没有预期交易日、或没有任何已到齐日时，
+     * 日期写成空、缺口写成假。
+     */
+    public void recomputeContinuousComplete(String objectId) {
+        DataObjectRow object = objectMapper.getById(objectId);
+        DataObjectVersionRow active = requireActiveVersion(objectId);
+        if (object == null) {
+            throw new ObjectStoreExceptions.ObjectNotFoundException(objectId);
+        }
+        List<BackfillDayMapper.DayRow> days;
+        if (!backfillDayMapper.tableExists()) {
+            days = List.of();
+        } else {
+            String start = active.coverageStart() == null ? "" : active.coverageStart();
+            String end = active.coverageEnd() == null ? "" : active.coverageEnd();
+            days = backfillDayMapper.listInCoverage(object.genTask(), start, end);
+        }
+        String completeDate = "";
+        boolean gap = false;
+        if (!days.isEmpty()) {
+            java.util.Set<String> arrived = new HashSet<>();
+            for (BackfillDayMapper.DayRow day : days) {
+                if ("SUCCEEDED".equals(day.status())) {
+                    arrived.add(day.tradeDate());
+                }
+            }
+            if (!arrived.isEmpty()) {
+                for (BackfillDayMapper.DayRow day : days) {
+                    if (!arrived.contains(day.tradeDate())) {
+                        break;
+                    }
+                    completeDate = day.tradeDate();
+                }
+                if (completeDate.isEmpty()) {
+                    completeDate = "";
+                } else {
+                    boolean afterComplete = false;
+                    for (BackfillDayMapper.DayRow day : days) {
+                        if (day.tradeDate().compareTo(completeDate) > 0 && !arrived.contains(day.tradeDate())) {
+                            afterComplete = true;
+                            break;
+                        }
+                    }
+                    gap = afterComplete;
+                }
+            }
+        }
+        versionMapper.updateContinuousComplete(objectId, active.version(), completeDate, gap);
+    }
+
+    void recomputeContinuousCompleteQuietly(String objectId) {
+        try {
+            recomputeContinuousComplete(objectId);
+        } catch (RuntimeException e) {
+            log.warn("连续完整交易日重算失败 objectId={}: {}", objectId, e.getMessage());
+        }
+    }
+
  /** ds_ 加 8 位十六进制小写（词表口径）；撞库重取，8 次仍撞视为异常。 */
     private String generateId() {
         for (int i = 0; i < 8; i++) {
@@ -699,8 +851,23 @@ public class DataObjectRegistryService {
         return oldEnd;
     }
 
+    private static String persistVisibility(RegisterCommand cmd) {
+        if ("system".equals(cmd.sourceType())) {
+            return world.willfrog.datafrog.server.objectdata.domain.Visibility.PUBLIC.value();
+        }
+        String visibility = cmd.visibility();
+        if (world.willfrog.datafrog.server.objectdata.domain.Visibility.PUBLIC.value().equals(visibility)
+                || world.willfrog.datafrog.server.objectdata.domain.Visibility.PENDING_PUBLIC.value()
+                .equals(visibility)) {
+            throw new ObjectStoreExceptions.InvalidArgumentException(
+                    "用户对象不能在登记时写成公开或待审公开，须经属主申请和管理员审核");
+        }
+        return visibility;
+    }
+
     private DataObjectRow toRow(RegisterCommand cmd, String id, long now) {
-        return new DataObjectRow(id, cmd.name(), cmd.description(), cmd.sourceType(), cmd.owner(), cmd.visibility(),
+        return new DataObjectRow(id, cmd.name(), cmd.description(), cmd.sourceType(), cmd.owner(),
+                persistVisibility(cmd),
                 Jsons.writeRefs(cmd.semanticRefs()), cmd.coverageScope(), cmd.frequency(), cmd.genMethod(),
                 cmd.genTask() == null ? "" : cmd.genTask(), Jsons.writeStringArray(cmd.inputs()),
                 Jsons.writeStringArray(cmd.primaryKey()),

@@ -1,7 +1,7 @@
 package world.willfrog.datafrog.server.config;
 
 /**
- * 运行时热配置 JSON 的映射对象（对应 NacosConfigBridge 写盘的 datafrog-runtime.local.json）。
+ * 运行时热配置 JSON 的映射对象。Nacos 推送经内存监听器写入进程快照，不落本地配置文件。
  *
  * <p>所有键都可缺省：JSON 里不出现该键（映射后为 null）= 该项回退环境变量默认值。
  * 字符串键写空串是有效热值——例如 authPassthroughUserId 空串表示「一切登录态判无效」，
@@ -47,16 +47,6 @@ public class DatafrogRuntimeConfig {
 
  /** 维护端点的管理员用户 id 清单（逗号分隔； ，默认空=全部拒绝）。 */
     private String maintenanceAdminUserIds;
-
- /**
- * 调用 Agent 运行体系时携带的 dubbo.tag（=agent 侧泳道名，如 lane-014data05m）。
- * 泳道直连场景专用：run 行的 lane_tag 取自请求的 dubbo.tag 附件，直连不经过注册中心
- * 路由就不会自动携带，漏带会使 agent 侧租约续期的 scope 匹配（lane_tag 一项）永不命中，
- * 运行在所有权丢失后悬死至规格超时（05 phase 2 诊断轮实证）。主环境走 Nacos 路由、
- * 过滤器自动带 tag，不配置本键（空=不设附件=现状行为，向后兼容）。
- * 注意值是 agent 泳道名，不是 DataFrog 自身的泳道名（两者不同名）。
- */
-    private String agentLaneTag;
 
     public String getAuthPassthroughUserId() {
         return authPassthroughUserId;
@@ -152,13 +142,5 @@ public class DatafrogRuntimeConfig {
 
     public void setMaintenanceAdminUserIds(String maintenanceAdminUserIds) {
         this.maintenanceAdminUserIds = maintenanceAdminUserIds;
-    }
-
-    public String getAgentLaneTag() {
-        return agentLaneTag;
-    }
-
-    public void setAgentLaneTag(String agentLaneTag) {
-        this.agentLaneTag = agentLaneTag;
     }
 }

@@ -15,8 +15,8 @@ fi
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# lane-spi 与 agentApi 一样是 alphafrog-micro 的 SNAPSHOT 模块，只安装到本机 Maven 仓库。
-# 构建机上若找得到 alphafrog-micro 源码副本，先安装该模块，再打包本仓库。
+# lane-spi、agentApi、frontendApi 都是 alphafrog-micro 的 SNAPSHOT 模块，只安装到本机 Maven 仓库。
+# 构建机上若找得到 alphafrog-micro 源码副本，先安装这些模块，再打包本仓库。
 install_lane_spi_from_alphafrog_src() {
   local candidates=()
   if [ -n "${ALPHAFROG_SRC:-}" ]; then
@@ -30,8 +30,8 @@ install_lane_spi_from_alphafrog_src() {
   local src
   for src in "${candidates[@]}"; do
     if [ -f "$src/lane-spi/pom.xml" ]; then
-      echo "docker_build: installing world.willfrog:lane-spi:1.0-SNAPSHOT from $src"
-      (cd "$src" && mvn -pl lane-spi -am install -DskipTests)
+      echo "docker_build: installing world.willfrog:lane-spi,agentApi,frontendApi:1.0-SNAPSHOT from $src"
+      (cd "$src" && mvn -pl lane-spi,agentApi,frontendApi -am install -DskipTests)
       return 0
     fi
   done

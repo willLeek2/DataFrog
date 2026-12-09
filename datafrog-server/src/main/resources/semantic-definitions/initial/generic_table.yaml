@@ -1,0 +1,24 @@
+schemaVersion: "1"
+methodId: data.table.generic_table
+version: 1.0.0
+displayName: 通用表格
+definition: 不绑定特定指标口径的通用表格，按登记列原样存储与读取
+resolverHints:
+  aliases: [通用表格, 表格]
+  commonPhrases: [把这张表存下来, 归档这张对话表格]
+  clarificationDimensions:
+    - id: columns
+      question: 表格有哪些列、哪一列标识一行
+parameters:
+  rows:
+    type: array
+    required: true
+    meaning: 按登记列顺序排列的表格行
+conventions:
+  generic.table:
+    periodMeaning: 覆盖起止由服务端从日期列提取，没有日期列时起止都写成登记当日东八区日期
+    narrativeTemplate: 按登记列原样保存表格内容，挂靠通用表格定义后即可读取
+outputs:
+  - {name: table, unit: rows, description: 通用表格行, displayFormat: table}
+sourceRefs:
+  - method-knowledge:data.table.generic_table@1.0.0

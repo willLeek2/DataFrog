@@ -7,9 +7,7 @@
  * task.GenerationTaskServiceImpl 的 error_code 字符串契约；本包进程内直调
  * 这些 bean，不经 Dubbo。
  *
- * 有意不建在此包的端点：POST /generation-tasks/{id}/review（审核业务有独立归属，
- * 落地前不放占位入口）、新鲜度与断言、语义查询三端点。
- * 登录态过滤器对 /api/data-platform/v1/** 前缀统一生效，这些端点将来落在同一前缀下
- * 即自动被覆盖，无需改过滤器。
+ * 本包已含生成任务审核、数据对象新鲜度与可用性详单、语义查询。
+ * 登录态过滤器对 /api/data-platform/v1/** 前缀统一生效。
  */
 package world.willfrog.datafrog.server.httpapi;

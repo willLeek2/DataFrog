@@ -14,8 +14,7 @@ public final class GenerationTaskStateMachine {
     public static final String RUNNING = "RUNNING";
     public static final String SUCCEEDED = "SUCCEEDED";
     public static final String FAILED = "FAILED";
-    // FAILED_INCOMPLETE 本服务不置位：保留成功部分并标记不完整由审核流程负责，
-    // 产物记录在审核落地前不存在，该状态由审核流程的产物保留逻辑写入。
+    /** 运行产物部分通过校验、或运行本身不完整时写入；管理员审核前不登记对象。 */
     public static final String FAILED_INCOMPLETE = "FAILED_INCOMPLETE";
 
     private GenerationTaskStateMachine() {

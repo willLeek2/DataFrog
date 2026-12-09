@@ -33,12 +33,21 @@ public interface GenerationTaskMapper {
     /**
      * 置终态。WHERE 带非终态守卫：两个并发惰性推进只有一个能写上，更新 0 行的调用方跳过结算，
      * 防止同一任务被重复 settle（与对象存储模块的 advanceWatermark 同一守卫形态）。
+     * credit_settled 保持原值（新建行默认 0）；实结金额由 updateCreditSettled 在远程结算成功后写入。
      */
     @Update("UPDATE datafrog_generation_task SET status = #{status}, run_id = #{runId}, "
+            + "incomplete = #{incomplete}, "
             + "error_code = #{errorCode}, error_message = #{errorMessage}, "
-            + "credit_settled = #{creditSettled}, finished_at = #{finishedAt}, updated_at = now() "
+            + "finished_at = #{finishedAt}, updated_at = now() "
             + "WHERE id = #{id} AND status IN ('ACCEPTED', 'RUNNING')")
     int updateTerminal(GenerationTaskEntity task);
+
+    /**
+     * 远程结算成功后写入终态实结金额。允许更新已经终态的行。
+     */
+    @Update("UPDATE datafrog_generation_task SET credit_settled = #{creditSettled}, updated_at = now() "
+            + "WHERE id = #{id}")
+    int updateCreditSettled(@Param("id") String id, @Param("creditSettled") int creditSettled);
 
     @Update("UPDATE datafrog_generation_task SET status = #{status}, run_id = #{runId}, updated_at = now() "
             + "WHERE id = #{id}")

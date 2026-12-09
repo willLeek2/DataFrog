@@ -7,7 +7,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 
 @SpringBootApplication
 @EnableDubbo
-// 热配置桥的定时整链重拉（30s）与运行时热配置的文件轮询（10s）都靠调度驱动
+// RetentionSweeper 每 60 秒打点，真正清扫间隔读热配置
 @EnableScheduling
 public class DataFrogServerApplication {
 

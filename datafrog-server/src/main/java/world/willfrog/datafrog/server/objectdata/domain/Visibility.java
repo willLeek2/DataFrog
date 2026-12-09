@@ -1,9 +1,11 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 可见性档位：当前开放私有（private）与所有者可见（owner_visible）。 */
+/** 可见性档位：private、owner_visible、public、pending_public。库列写入对应小写字面。 */
 public enum Visibility {
     PRIVATE("private"),
-    OWNER_VISIBLE("owner_visible");
+    OWNER_VISIBLE("owner_visible"),
+    PUBLIC("public"),
+    PENDING_PUBLIC("pending_public");
 
     private final String value;
 

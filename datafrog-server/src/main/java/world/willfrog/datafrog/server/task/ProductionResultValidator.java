@@ -67,9 +67,6 @@ public class ProductionResultValidator {
         } catch (NumberFormatException e) {
             return false;
         }
-        if (millis < 1_000_000_000_000L || millis > 4_102_444_800_000L) {
-            return false;
-        }
         ZonedDateTime zdt = Instant.ofEpochMilli(millis).atZone(EAST_EIGHT);
         LocalDate day = zdt.toLocalDate();
         return !day.isBefore(LocalDate.of(1990, 1, 1)) && !day.isAfter(LocalDate.of(2100, 1, 1));

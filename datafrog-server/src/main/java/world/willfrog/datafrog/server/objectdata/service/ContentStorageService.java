@@ -1,19 +1,23 @@
 package world.willfrog.datafrog.server.objectdata.service;
 
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
+import org.duckdb.DuckDBConnection;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions.ConventionViolationException;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -23,6 +27,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
@@ -44,28 +49,73 @@ import java.util.zip.ZipOutputStream;
  *
  * 导出（第 10 节）：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列（YYYY-MM-DD）自动附
  * YYYYMMDD 伴随列；单文件超上限则分片，每片独立带表头；声明 zip 时逐片打 zip；
- * 另附字段说明附表。单文件上限与反滥用限额联动，
- * 反滥用配置由对外接口层负责，接线前先取 512MB 代码常量。
+ * 另附字段说明附表。单片上限 100 万数据行（表头不算一行），写出到临时目录后原子替换对外目录。
  *
- * v1 边界：导出时整个 CSV 在内存中分片，小体量对象适用；
+ * DuckDB 进程内持有一根根连接，内存上限 512MB；每次查询 duplicate() 派生线程私有连接，用完关闭。
  * 中文字段名与单位的登记由生产侧负责，附表先留空列并注明去向。
  */
 @Service
 public class ContentStorageService {
 
-    static final long EXPORT_SINGLE_FILE_MAX_BYTES = 512L * 1024 * 1024;
+    static final long EXPORT_SHARD_MAX_ROWS = 1_000_000L;
+    static final String DUCKDB_MEMORY_LIMIT = "512MB";
 
     private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern PART_FILE = Pattern.compile("^part-\\d{6}\\.parquet$");
+    private static final String STAGING_DIR = ".incoming";
 
  /** 数据根目录（相对工作目录或绝对路径，由部署环境决定）。 */
     private final String dataRoot;
+    private final boolean requireSeparateProcessVolume;
+    private volatile DuckDBConnection rootConnection;
 
-    public ContentStorageService(@Value("${datafrog.objectstore.data-root:data/objectstore}") String dataRoot) {
+    public ContentStorageService(
+            @Value("${datafrog.objectstore.data-root:data/objectstore}") String dataRoot,
+            @Value("${datafrog.objectstore.require-separate-process-volume:false}") boolean requireSeparateProcessVolume) {
         this.dataRoot = dataRoot;
+        this.requireSeparateProcessVolume = requireSeparateProcessVolume;
+    }
+
+    @PostConstruct
+    void verifyDataRootVolume() {
+        try {
+            Path root = Path.of(dataRoot).toAbsolutePath().normalize();
+            Files.createDirectories(root);
+            Path staging = root.resolve(STAGING_DIR);
+            Files.createDirectories(staging);
+            if (!Files.getFileStore(root).equals(Files.getFileStore(staging))) {
+                throw new IllegalStateException("数据根与暂存目录不在同一 FileStore: " + root + " / " + staging);
+            }
+            if (requireSeparateProcessVolume) {
+                Path processRoot = Path.of("").toAbsolutePath().normalize();
+                if (Files.getFileStore(root).equals(Files.getFileStore(processRoot))) {
+                    throw new IllegalStateException("数据根与进程工作目录在同一 FileStore: " + root);
+                }
+            }
+        } catch (IOException e) {
+            throw new IllegalStateException("校验数据根 FileStore 失败: " + dataRoot, e);
+        }
+        openRootConnection();
+    }
+
+    @PreDestroy
+    void closeRootConnection() {
+        DuckDBConnection root = rootConnection;
+        rootConnection = null;
+        if (root != null) {
+            try {
+                root.close();
+            } catch (SQLException ignored) {
+            }
+        }
     }
 
  /** 单个 part 的落盘事实。 */
     public record StoredPart(String fileName, String sha256, long rowCount) {
+    }
+
+    /** 事务外写出的同卷暂存 part，文件名不以 `.parquet` 结尾。 */
+    public record PendingPart(Path tempFile, String sha256, long rowCount) {
     }
 
  /** 导出结果：分片按文件名升序；aggregateChecksum 为逐片解压后拼接的 sha256。 */
@@ -76,29 +126,54 @@ public class ContentStorageService {
                                String fieldNotesFile) {
     }
 
- /** 写入一个新 part（目录内现有 part 序号最大者加一）；不动旧 part。 */
-    public StoredPart writePart(String contentPath, byte[] csvContent) {
+    /**
+     * 把 CSV 写成同卷暂存 parquet。不加锁、不分配序号、不改版本行。
+     * 暂存文件名不以 `.parquet` 结尾，读方 {@link #listParquetFiles} 看不到它。
+     */
+    public PendingPart writePendingPart(byte[] csvContent) {
+        Path staging = stagingDir();
+        try {
+            Files.createDirectories(staging);
+        } catch (IOException e) {
+            throw new IllegalStateException("创建暂存目录失败: " + staging, e);
+        }
+        Path tempFile = staging.resolve(UUID.randomUUID().toString());
+        Path csvTemp = writeTempCsv(csvContent);
+        try (Connection conn = duckdb()) {
+            execUpdate(conn, "COPY (SELECT * FROM " + readCsv(csvTemp) + ") TO " + sqlString(tempFile)
+                    + " (FORMAT PARQUET)");
+            long rows = queryLong(conn, "SELECT count(*) FROM read_parquet(" + sqlString(tempFile) + ")");
+            String sha = sha256Of(tempFile);
+            return new PendingPart(tempFile, sha, rows);
+        } catch (SQLException e) {
+            deleteQuietly(tempFile);
+            throw new ConventionViolationException("CSV 内容无法解析落盘: " + e.getMessage());
+        } finally {
+            deleteQuietly(csvTemp);
+        }
+    }
+
+    /** 持锁短事务内把暂存文件原子改名为 `part-NNNNNN.parquet`。 */
+    public StoredPart commitPart(String contentPath, PendingPart pending, int seq) {
         Path versionDir = versionDir(contentPath);
         try {
             Files.createDirectories(versionDir);
         } catch (IOException e) {
             throw new IllegalStateException("创建版本目录失败: " + versionDir, e);
         }
-        int nextSeq = listParquetFiles(versionDir).size() + 1;
-        String fileName = String.format("part-%06d.parquet", nextSeq);
-        Path partFile = versionDir.resolve(fileName);
-        Path csvTemp = writeTempCsv(csvContent);
-        try (Connection conn = duckdb()) {
- // all_varchar：占位符字符串原样穿透，不做类型推断（见类注释）
-            execUpdate(conn, "COPY (SELECT * FROM " + readCsv(csvTemp) + ") TO " + sqlString(partFile)
-                    + " (FORMAT PARQUET)");
-            long rows = queryLong(conn, "SELECT count(*) FROM read_parquet(" + sqlString(partFile) + ")");
-            String sha = sha256Of(partFile);
-            return new StoredPart(fileName, sha, rows);
-        } catch (SQLException e) {
-            throw new ConventionViolationException("CSV 内容无法解析落盘: " + e.getMessage());
-        } finally {
-            deleteQuietly(csvTemp);
+        String fileName = String.format("part-%06d.parquet", seq);
+        Path dest = versionDir.resolve(fileName);
+        try {
+            Files.move(pending.tempFile(), dest, StandardCopyOption.ATOMIC_MOVE);
+        } catch (IOException e) {
+            throw new IllegalStateException("同卷改名失败: " + pending.tempFile() + " -> " + dest, e);
+        }
+        return new StoredPart(fileName, pending.sha256(), pending.rowCount());
+    }
+
+    public void deletePendingQuietly(PendingPart pending) {
+        if (pending != null) {
+            deleteQuietly(pending.tempFile());
         }
     }
 
@@ -185,7 +260,10 @@ public class ContentStorageService {
 
  /** part 内出现的最大日期（YYYY-MM-DD），用于追加推进数据覆盖结束日期；无日期样列返回 null。 */
     public String maxDateInPart(String contentPath, String partFile) {
-        Path part = versionDir(contentPath).resolve(partFile);
+        return maxDateInFile(versionDir(contentPath).resolve(partFile));
+    }
+
+    public String maxDateInFile(Path part) {
         try (Connection conn = duckdb()) {
             String max = null;
             for (String col : dateLikeColumns(conn, "read_parquet(" + sqlString(part) + ")")) {
@@ -334,7 +412,7 @@ public class ContentStorageService {
     }
 
  /**
- * 第 10 节导出。同一对象同一版本重复导出覆盖同一目录（先清空再写）。
+ * 第 10 节导出。按 100 万数据行切分，写到临时目录后原子替换对外目录。
  */
     public ExportResult exportCsv(String objectId, int version, String contentPath,
                                   String exportFormat, String compression) {
@@ -348,49 +426,144 @@ public class ContentStorageService {
             throw new ConventionViolationException("该版本没有内容 part，无法导出");
         }
         Path exportDir = exportDirOf(objectId, version);
+        Path parent = exportDir.getParent();
+        Path incoming = parent.resolve(".incoming-v" + version + "-" + UUID.randomUUID());
+        Path backup = parent.resolve(".old-v" + version + "-" + UUID.randomUUID());
+        boolean published = false;
         try {
-            prepareCleanDir(exportDir);
-        } catch (IOException e) {
-            throw new IllegalStateException("准备导出目录失败: " + exportDir, e);
-        }
-
-        Path fullCsv = null;
-        try (Connection conn = duckdb()) {
-            fullCsv = Files.createTempFile("df-export-", ".csv");
-            String parquetList = parquetList(parts);
-            execUpdate(conn, "COPY (" + exportSelect(conn, parquetList) + ") TO " + sqlString(fullCsv)
-                    + " (FORMAT CSV, HEADER)");
-        } catch (SQLException | IOException e) {
-            throw new IllegalStateException("导出 CSV 失败: " + e.getMessage(), e);
-        }
-
-        try {
-            byte[] full = Files.readAllBytes(fullCsv);
-            List<byte[]> shardPayloads = splitIntoShards(full);
+            Files.createDirectories(incoming);
             List<ExportShard> shards = new ArrayList<>();
             MessageDigest aggregate = sha256Digest();
-            for (int i = 0; i < shardPayloads.size(); i++) {
-                String csvName = String.format("data-%06d.csv", i + 1);
-                byte[] payload = shardPayloads.get(i);
-                aggregate.update(payload);
-                Path csvFile = exportDir.resolve(csvName);
-                Files.write(csvFile, payload);
-                String deliveredName = csvName;
-                if (zip) {
-                    String zipName = String.format("data-%06d.zip", i + 1);
-                    zipSingle(csvFile, exportDir.resolve(zipName));
-                    Files.delete(csvFile);
-                    deliveredName = zipName;
-                }
-                Path delivered = exportDir.resolve(deliveredName);
-                shards.add(new ExportShard(deliveredName, Files.size(delivered), sha256Of(delivered)));
+            try (Connection conn = duckdb()) {
+                String parquetList = parquetList(parts);
+                String select = exportSelect(conn, parquetList);
+                long totalRows = queryLong(conn, "SELECT count(*) FROM read_parquet(" + parquetList + ")");
+                long offset = 0;
+                int shardIndex = 0;
+                do {
+                    shardIndex++;
+                    String csvName = String.format("data-%06d.csv", shardIndex);
+                    Path csvFile = incoming.resolve(csvName);
+                    execUpdate(conn, "COPY (" + select + " LIMIT " + EXPORT_SHARD_MAX_ROWS + " OFFSET " + offset
+                            + ") TO " + sqlString(csvFile) + " (FORMAT CSV, HEADER)");
+                    try (InputStream in = Files.newInputStream(csvFile)) {
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) >= 0) {
+                            aggregate.update(buf, 0, n);
+                        }
+                    }
+                    String deliveredName = csvName;
+                    if (zip) {
+                        String zipName = String.format("data-%06d.zip", shardIndex);
+                        zipSingle(csvFile, incoming.resolve(zipName));
+                        Files.delete(csvFile);
+                        deliveredName = zipName;
+                    }
+                    Path delivered = incoming.resolve(deliveredName);
+                    shards.add(new ExportShard(deliveredName, Files.size(delivered), sha256Of(delivered)));
+                    offset += EXPORT_SHARD_MAX_ROWS;
+                } while (offset < totalRows);
             }
-            String fieldNotes = writeFieldNotes(exportDir, parts);
+            String fieldNotes = writeFieldNotes(incoming, parts);
+            Files.createDirectories(parent);
+            if (Files.exists(exportDir)) {
+                Files.move(exportDir, backup, StandardCopyOption.ATOMIC_MOVE);
+            }
+            Files.move(incoming, exportDir, StandardCopyOption.ATOMIC_MOVE);
+            published = true;
+            deleteTreeQuietly(backup);
             return new ExportResult(exportDir.toString(), shards, toHex(aggregate.digest()), fieldNotes);
-        } catch (IOException e) {
-            throw new IllegalStateException("写导出文件失败: " + exportDir, e);
+        } catch (SQLException | IOException e) {
+            throw new IllegalStateException("导出 CSV 失败: " + e.getMessage(), e);
         } finally {
-            deleteQuietly(fullCsv);
+            if (!published) {
+                deleteTreeQuietly(incoming);
+                if (Files.isDirectory(backup) && !Files.exists(exportDir)) {
+                    try {
+                        Files.move(backup, exportDir, StandardCopyOption.ATOMIC_MOVE);
+                    } catch (IOException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    /** 版本目录内全部 part 的列名（与写入时 CSV 表头同序）。 */
+    public List<String> parquetColumns(String contentPath) {
+        List<Path> parts = listParquetFiles(versionDir(contentPath));
+        if (parts.isEmpty()) {
+            throw new IllegalStateException("对象没有内容文件");
+        }
+        try (Connection conn = duckdb()) {
+            return columnNames(conn, "SELECT * FROM read_parquet(" + parquetList(parts) + ")");
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取列名失败: " + contentPath, e);
+        }
+    }
+
+    /** 条件筛选下推结果：标的行数、时间范围内行数、命中值（日期最大一行）。 */
+    public record ConditionEval(long symbolRowCount, long scopedRowCount, String value, String date) {
+    }
+
+    /**
+     * 参数化 DuckDB 查询。比较使用 isfinite(TRY_CAST(...))，排除 NaN。
+     * 日期兼容 YYYY-MM-DD、YYYYMMDD、13 位毫秒。文本条件保留「等于」。
+     */
+    public ConditionEval evaluateCondition(String contentPath, String symbolColumn, String symbol,
+                                           String valueColumn, String operator, String expected,
+                                           String dateColumn, String from, String to) {
+        List<Path> parts = listParquetFiles(versionDir(contentPath));
+        if (parts.isEmpty()) {
+            return new ConditionEval(0, 0, null, null);
+        }
+        String source = "read_parquet(" + parquetList(parts) + ")";
+        String symbolIdent = ident(symbolColumn);
+        String valueIdent = ident(valueColumn);
+        String dateSql = dateColumn == null ? null : normalizedDateSql(ident(dateColumn));
+        try (Connection conn = duckdb()) {
+            long symbolRows = countWhere(conn, source, symbolIdent + " = ?", symbol);
+            String scopedWhere = symbolIdent + " = ?";
+            List<String> scopedArgs = new ArrayList<>();
+            scopedArgs.add(symbol);
+            if (dateSql != null && ((from != null && !from.isBlank()) || (to != null && !to.isBlank()))) {
+                scopedWhere += " AND " + dateSql + " IS NOT NULL";
+                if (from != null && !from.isBlank()) {
+                    scopedWhere += " AND " + dateSql + " >= TRY_CAST(? AS DATE)";
+                    scopedArgs.add(from);
+                }
+                if (to != null && !to.isBlank()) {
+                    scopedWhere += " AND " + dateSql + " <= TRY_CAST(? AS DATE)";
+                    scopedArgs.add(to);
+                }
+            }
+            long scopedRows = countWhere(conn, source, scopedWhere, scopedArgs.toArray(String[]::new));
+            String compareSql = compareSql(valueIdent, operator);
+            if (compareSql == null) {
+                return new ConditionEval(symbolRows, scopedRows, null, null);
+            }
+            String select = "SELECT CAST(" + valueIdent + " AS VARCHAR), "
+                    + (dateSql == null ? "NULL" : dateSql + "::VARCHAR")
+                    + " FROM " + source + " WHERE " + scopedWhere + " AND (" + compareSql + ")";
+            if (dateSql != null) {
+                select += " ORDER BY " + dateSql + " DESC NULLS LAST";
+            }
+            select += " LIMIT 1";
+            List<String> matchArgs = new ArrayList<>(scopedArgs);
+            bindCompareArgs(matchArgs, operator, expected);
+            try (PreparedStatement ps = conn.prepareStatement(select)) {
+                for (int i = 0; i < matchArgs.size(); i++) {
+                    ps.setString(i + 1, matchArgs.get(i));
+                }
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        return new ConditionEval(symbolRows, scopedRows, null, null);
+                    }
+                    return new ConditionEval(symbolRows, scopedRows, rs.getString(1), rs.getString(2));
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("条件筛选查询失败: " + contentPath, e);
         }
     }
 
@@ -434,55 +607,6 @@ public class ContentStorageService {
         return fileName;
     }
 
- /**
- * 分片：按 RFC 4180 引号感知的 LF 行边界贪心装包，单文件不超过 {@link #EXPORT_SINGLE_FILE_MAX_BYTES}
- * （单行本身超上限时独占一片）；每片重复表头，保证片片是可独立解析的完整 CSV。
- */
-    private List<byte[]> splitIntoShards(byte[] full) {
-        List<int[]> lines = lineBoundaries(full);
-        int[] header = lines.get(0);
-        int headerLen = header[1] - header[0];
-        List<byte[]> shards = new ArrayList<>();
-        ByteArrayOutputStream cur = new ByteArrayOutputStream();
-        appendBytes(cur, full, header[0], headerLen);
-        for (int i = 1; i < lines.size(); i++) {
-            int[] line = lines.get(i);
-            int lineLen = line[1] - line[0];
-            if (cur.size() > headerLen && cur.size() + lineLen > EXPORT_SINGLE_FILE_MAX_BYTES) {
-                shards.add(cur.toByteArray());
-                cur = new ByteArrayOutputStream();
-                appendBytes(cur, full, header[0], headerLen);
-            }
-            appendBytes(cur, full, line[0], lineLen);
-        }
-        shards.add(cur.toByteArray());
-        return shards;
-    }
-
-    private static void appendBytes(ByteArrayOutputStream out, byte[] data, int off, int len) {
-        out.write(data, off, len);
-    }
-
- /** LF 行边界扫描；引号内的 LF 不算行尾（RFC 4180 双引号转义按连续两个引号处理）。 */
-    private static List<int[]> lineBoundaries(byte[] full) {
-        List<int[]> lines = new ArrayList<>();
-        boolean inQuotes = false;
-        int start = 0;
-        for (int i = 0; i < full.length; i++) {
-            byte b = full[i];
-            if (b == '"') {
-                inQuotes = !inQuotes;
-            } else if (b == '\n' && !inQuotes) {
-                lines.add(new int[]{start, i + 1});
-                start = i + 1;
-            }
-        }
-        if (start < full.length) {
-            lines.add(new int[]{start, full.length});
-        }
-        return lines;
-    }
-
     private static void zipSingle(Path source, Path target) throws IOException {
         try (ZipOutputStream zos = new ZipOutputStream(Files.newOutputStream(target))) {
  // 固定条目时间戳：同内容重复导出产出字节一致的 zip，便于对账
@@ -498,12 +622,16 @@ public class ContentStorageService {
         return Path.of(dataRoot, contentPath);
     }
 
+    private Path stagingDir() {
+        return Path.of(dataRoot).resolve(STAGING_DIR);
+    }
+
     private List<Path> listParquetFiles(Path versionDir) {
         if (!Files.isDirectory(versionDir)) {
             return List.of();
         }
         try (Stream<Path> s = Files.list(versionDir)) {
-            return s.filter(p -> p.getFileName().toString().endsWith(".parquet"))
+            return s.filter(p -> PART_FILE.matcher(p.getFileName().toString()).matches())
                     .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                     .toList();
         } catch (IOException e) {
@@ -511,8 +639,73 @@ public class ContentStorageService {
         }
     }
 
-    private static Connection duckdb() throws SQLException {
-        return DriverManager.getConnection("jdbc:duckdb:");
+    private synchronized void openRootConnection() {
+        if (rootConnection != null) {
+            return;
+        }
+        try {
+            Connection opened = DriverManager.getConnection("jdbc:duckdb:");
+            DuckDBConnection duck = opened.unwrap(DuckDBConnection.class);
+            try (Statement st = duck.createStatement()) {
+                st.execute("SET memory_limit='" + DUCKDB_MEMORY_LIMIT + "'");
+                st.execute("SET enable_external_access=true");
+            }
+            rootConnection = duck;
+        } catch (SQLException e) {
+            throw new IllegalStateException("打开 DuckDB 根连接失败", e);
+        }
+    }
+
+    private Connection duckdb() throws SQLException {
+        if (rootConnection == null) {
+            openRootConnection();
+        }
+        return rootConnection.duplicate();
+    }
+
+    private static String normalizedDateSql(String dateIdent) {
+        String text = "trim(CAST(" + dateIdent + " AS VARCHAR))";
+        return "COALESCE("
+                + "TRY_CAST(" + text + " AS DATE), "
+                + "CASE WHEN length(" + text + ") = 8 THEN TRY_CAST(strptime(" + text + ", '%Y%m%d') AS DATE) END, "
+                + "CASE WHEN length(" + text + ") = 13 THEN CAST(timezone('Asia/Shanghai', to_timestamp("
+                + "TRY_CAST(" + text + " AS BIGINT) / 1000.0)) AS DATE) END"
+                + ")";
+    }
+
+    private static String compareSql(String valueIdent, String operator) {
+        String numeric = "isfinite(TRY_CAST(" + valueIdent + " AS DOUBLE)) AND isfinite(TRY_CAST(? AS DOUBLE))";
+        String left = "TRY_CAST(" + valueIdent + " AS DOUBLE)";
+        String right = "TRY_CAST(? AS DOUBLE)";
+        return switch (operator) {
+            case "等于" -> "(" + numeric + " AND " + left + " = " + right
+                    + ") OR (NOT (" + numeric + ") AND trim(CAST(" + valueIdent + " AS VARCHAR)) = trim(?))";
+            case "大于" -> numeric + " AND " + left + " > " + right;
+            case "大于等于" -> numeric + " AND " + left + " >= " + right;
+            case "小于" -> numeric + " AND " + left + " < " + right;
+            case "小于等于" -> numeric + " AND " + left + " <= " + right;
+            default -> null;
+        };
+    }
+
+    private static void bindCompareArgs(List<String> args, String operator, String expected) {
+        int copies = "等于".equals(operator) ? 4 : 2;
+        for (int i = 0; i < copies; i++) {
+            args.add(expected);
+        }
+    }
+
+    private static long countWhere(Connection conn, String source, String where, String... args) throws SQLException {
+        String sql = "SELECT count(*) FROM " + source + " WHERE " + where;
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            for (int i = 0; i < args.length; i++) {
+                ps.setString(i + 1, args[i]);
+            }
+            try (ResultSet rs = ps.executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
+        }
     }
 
     private static String readCsv(Path csvTemp) {
@@ -617,17 +810,6 @@ public class ContentStorageService {
         } catch (IOException e) {
             throw new IllegalStateException("写临时 CSV 失败", e);
         }
-    }
-
-    private static void prepareCleanDir(Path dir) throws IOException {
-        if (Files.isDirectory(dir)) {
-            try (Stream<Path> s = Files.list(dir)) {
-                for (Path p : s.toList()) {
-                    Files.deleteIfExists(p);
-                }
-            }
-        }
-        Files.createDirectories(dir);
     }
 
     private static void deleteQuietly(Path p) {

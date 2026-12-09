@@ -43,7 +43,7 @@ mvn clean install
 
 第四类，Redis。同样在 `application.yml` 顶部与 pom 里有配套注释块，环境变量为 `AF_REDIS_*`。
 
-第五类，热配置。alphafrog 的热配置走 common 模块的自研 NacosConfigBridge，按环境与泳道从 Nacos 组拉取并写本地缓存文件。DataFrog 接入热配置时从 alphafrog 的 common 模块复制该桥或抽共享库，配置组名在运维工具改造时一并登记，`application.yml` 尾部留有说明。
+第五类，热配置。DataFrog 从 Nacos 组拉取 JSON，经内存监听器写入进程快照，不写本地配置文件。配置组名在运维工具改造时一并登记，`application.yml` 尾部留有说明。
 
 第六类，HTTP 端点与登录鉴权。alphafrog 的 HTTP 入口集中在 frontend 模块，鉴权是 HTTP 加 JWT 令牌，由 JwtConfig、JwtAuthFilter、SecurityConfig 三个类组成校验链。DataFrog 复用 alphafrog 的登录态时按该形态适配，骨架阶段不引入 web 依赖，业务流量全部走 Dubbo。
 

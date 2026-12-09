@@ -124,7 +124,7 @@ public class RetentionSweeper {
         int checked = 0;
         int violations = 0;
         while (true) {
-            List<DataObjectRow> page = objectMapper.listActive(PAGE_SIZE, offset);
+            List<DataObjectRow> page = objectMapper.listAllActive(PAGE_SIZE, offset);
             for (DataObjectRow row : page) {
                 DataObjectVersionRow active = versionMapper.getActive(row.id());
                 String contentPath = active == null ? row.id() + "/v" + row.currentVersion() : active.contentPath();
@@ -175,7 +175,7 @@ public class RetentionSweeper {
     private void trimOldVersions() {
         int offset = 0;
         while (true) {
-            List<DataObjectRow> page = objectMapper.listActive(PAGE_SIZE, offset);
+            List<DataObjectRow> page = objectMapper.listAllActive(PAGE_SIZE, offset);
             for (DataObjectRow row : page) {
                 if (row.versionKeepLast() == null) {
                     continue;

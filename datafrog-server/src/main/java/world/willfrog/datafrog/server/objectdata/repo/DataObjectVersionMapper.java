@@ -101,6 +101,16 @@ public interface DataObjectVersionMapper {
     int markContentPurged(@Param("objectId") String objectId, @Param("version") int version,
                           @Param("now") long now);
 
+    @Update("""
+            UPDATE datafrog_object_version SET
+                continuous_complete_date = #{continuousCompleteDate},
+                has_gap_after_watermark = #{hasGapAfterWatermark}
+            WHERE object_id = #{objectId} AND version = #{version}
+            """)
+    int updateContinuousComplete(@Param("objectId") String objectId, @Param("version") int version,
+                                 @Param("continuousCompleteDate") String continuousCompleteDate,
+                                 @Param("hasGapAfterWatermark") boolean hasGapAfterWatermark);
+
     @Select("SELECT to_regclass('datafrog_object_version') IS NOT NULL")
     boolean tableExists();
 

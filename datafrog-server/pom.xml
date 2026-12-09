@@ -57,6 +57,12 @@
             <artifactId>agentApi</artifactId>
             <version>1.0-SNAPSHOT</version>
         </dependency>
+        <!-- 调用主仓库网站登录态校验（FrontendSessionService，group=frontend，protocol=tri）。 -->
+        <dependency>
+            <groupId>world.willfrog</groupId>
+            <artifactId>frontendApi</artifactId>
+            <version>1.0-SNAPSHOT</version>
+        </dependency>
         <dependency>
             <groupId>world.willfrog</groupId>
             <artifactId>lane-spi</artifactId>
@@ -97,8 +103,7 @@
             <artifactId>grpc-api</artifactId>
             <version>1.68.2</version>
         </dependency>
-        <!-- 热配置桥（server.config 包复制自主仓库 common 的 NacosConfigBridge）。
-             版本与主仓库 common 模块保持一致。 -->
+        <!-- Nacos 客户端：热配置内存监听器订阅用。版本与主仓库 common 模块保持一致。 -->
         <dependency>
             <groupId>com.alibaba.nacos</groupId>
             <artifactId>nacos-client</artifactId>

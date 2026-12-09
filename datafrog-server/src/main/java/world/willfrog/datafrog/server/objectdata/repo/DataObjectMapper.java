@@ -14,7 +14,7 @@ import org.apache.ibatis.annotations.Update;
 public interface DataObjectMapper {
 
  /** 枚举过滤条件：对象行条件四件（含属主等值）+ ACTIVE 版本行
- * 覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层直接走 listActive（01 纯分页行为不动）。 */
+ * 覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层走 listActive，只返回 public 与 system。 */
     record ListFilters(String semanticName, String fieldName, String coverageScopeSubstring,
                        String coverageStartFrom, String coverageEndTo, String freshnessSince,
                        String owner) {
@@ -65,6 +65,23 @@ public interface DataObjectMapper {
             """)
     DataObjectRow getById(@Param("id") String id);
 
+    @Select("""
+            SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
+                owner AS "owner", visibility AS "visibility",
+                semantic_refs::text AS "semanticRefsJson", coverage_scope AS "coverageScope",
+                frequency AS "frequency", gen_method AS "genMethod", gen_task AS "genTask",
+                inputs::text AS "inputsJson", primary_key::text AS "primaryKeyJson",
+                assertions::text AS "assertionsJson",
+                adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
+                export_format AS "exportFormat", compression AS "compression", status AS "status",
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
+            FROM datafrog_data_object WHERE id = #{id}
+            FOR UPDATE
+            """)
+    DataObjectRow lockById(@Param("id") String id);
+
  /** 软删（保留策略任务前不物理删； 保留策略联动生命周期）。deleted_at 记软删时刻。 */
     @Update("UPDATE datafrog_data_object SET status = 'DELETED', deleted_at = #{now}, updated_at = #{now} WHERE id = #{id}")
     int markDeleted(@Param("id") String id, @Param("now") long now);
@@ -84,9 +101,27 @@ public interface DataObjectMapper {
                 created_at AS "createdAt", updated_at AS "updatedAt",
                 retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
                 deleted_at AS "deletedAt"
-            FROM datafrog_data_object WHERE status = 'ACTIVE' ORDER BY id LIMIT #{limit} OFFSET #{offset}
+            FROM datafrog_data_object
+            WHERE status = 'ACTIVE' AND (visibility = 'public' OR source_type = 'system')
+            ORDER BY id LIMIT #{limit} OFFSET #{offset}
             """)
     java.util.List<DataObjectRow> listActive(@Param("limit") int limit, @Param("offset") int offset);
+
+    @Select("""
+            SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
+                owner AS "owner", visibility AS "visibility",
+                semantic_refs::text AS "semanticRefsJson", coverage_scope AS "coverageScope",
+                frequency AS "frequency", gen_method AS "genMethod", gen_task AS "genTask",
+                inputs::text AS "inputsJson", primary_key::text AS "primaryKeyJson",
+                assertions::text AS "assertionsJson",
+                adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
+                export_format AS "exportFormat", compression AS "compression", status AS "status",
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
+            FROM datafrog_data_object WHERE status = 'ACTIVE' ORDER BY id LIMIT #{limit} OFFSET #{offset}
+            """)
+    java.util.List<DataObjectRow> listAllActive(@Param("limit") int limit, @Param("offset") int offset);
 
  /**
  * 过滤枚举（动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
@@ -113,9 +148,12 @@ public interface DataObjectMapper {
                 JOIN datafrog_object_version v ON v.object_id = o.id AND v.status = 'ACTIVE'
             </if>
             WHERE o.status = 'ACTIVE'
+            AND (
             <if test="f.owner != null and f.owner != ''">
-                AND o.owner = #{f.owner}
+                o.owner = #{f.owner} OR
             </if>
+                o.visibility = 'public' OR o.source_type = 'system'
+            )
             <if test="f.semanticName != null and f.semanticName != ''">
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.semantic_refs) r
                     WHERE r-&gt;&gt;'name' LIKE #{f.semanticName} || '%')
@@ -154,9 +192,12 @@ public interface DataObjectMapper {
                 JOIN datafrog_object_version v ON v.object_id = o.id AND v.status = 'ACTIVE'
             </if>
             WHERE o.status = 'ACTIVE'
+            AND (
             <if test="f.owner != null and f.owner != ''">
-                AND o.owner = #{f.owner}
+                o.owner = #{f.owner} OR
             </if>
+                o.visibility = 'public' OR o.source_type = 'system'
+            )
             <if test="f.semanticName != null and f.semanticName != ''">
                 AND EXISTS (SELECT 1 FROM jsonb_array_elements(o.semantic_refs) r
                     WHERE r-&gt;&gt;'name' LIKE #{f.semanticName} || '%')
@@ -198,8 +239,14 @@ public interface DataObjectMapper {
             """)
     java.util.List<DataObjectRow> listDeleted(@Param("limit") int limit, @Param("offset") int offset);
 
-    @Select("SELECT COUNT(*) FROM datafrog_data_object WHERE status = 'ACTIVE'")
+    @Select("SELECT COUNT(*) FROM datafrog_data_object WHERE status = 'ACTIVE' AND (visibility = 'public' OR source_type = 'system')")
     long countActive();
+
+    @Select("SELECT COUNT(*) FROM datafrog_data_object WHERE status = 'ACTIVE'")
+    long countAllActive();
+
+    @Update("UPDATE datafrog_data_object SET visibility = #{visibility}, updated_at = #{now} WHERE id = #{id} AND status = 'ACTIVE'")
+    int updateVisibility(@Param("id") String id, @Param("visibility") String visibility, @Param("now") long now);
 
  /** 按对象 id 集合批量取行（ 语义查询的回表拼接用）。 */
     @Select("""

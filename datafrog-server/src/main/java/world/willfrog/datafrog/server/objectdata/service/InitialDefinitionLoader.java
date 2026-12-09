@@ -18,7 +18,7 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 方法目录 → 初始语义定义（18 条）。
+ * 方法目录 → 初始语义定义（20 条，含基础股票日线与通用表格）。
  *
  * fail-closed：启动时先查四张元数据表是否都在（建表脚本 db/datafrog-objectstore-v1.sql
  * 由部署链路在进程启动前执行），缺表或任一 YAML 不完整都直接让启动失败——不导入一半。

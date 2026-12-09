@@ -80,7 +80,7 @@ public class SemanticIndexRebuildService {
  // 第一段：全量重写
             int offset = 0;
             while (true) {
-                List<DataObjectRow> page = objectMapper.listActive(200, offset);
+                List<DataObjectRow> page = objectMapper.listAllActive(200, offset);
                 for (DataObjectRow row : page) {
                     scanned++;
                     try {

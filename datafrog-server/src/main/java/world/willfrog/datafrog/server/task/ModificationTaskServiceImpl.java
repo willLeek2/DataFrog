@@ -57,6 +57,7 @@ public class ModificationTaskServiceImpl {
     private static final String ERR_UNAUTHENTICATED = "UNAUTHENTICATED";
     private static final String ERR_INVALID_SPEC = "INVALID_SPEC";
     private static final String ERR_CREDIT_INSUFFICIENT = "CREDIT_INSUFFICIENT";
+    private static final String ERR_CREDIT_DEBIT_TIMEOUT = "CREDIT_DEBIT_TIMEOUT";
  /** 与 02 同义的查询失败码；基准对象三查（存在/ACTIVE/可见）缺一才是 05 新码。 */
     private static final String ERR_TASK_NOT_FOUND = "TASK_NOT_FOUND";
     private static final String ERR_TARGET_NOT_FOUND = "MODIFICATION_TARGET_NOT_FOUND";
@@ -66,6 +67,7 @@ public class ModificationTaskServiceImpl {
     private static final String ERR_RUN_FAILED = "MODIFICATION_RUN_FAILED";
     private static final String ERR_TASK_TIMEOUT = "MODIFICATION_TASK_TIMEOUT";
     private static final String ERR_INTERNAL = "INTERNAL";
+    private static final String ERR_AUTH_UNAVAILABLE = "AUTH_VALIDATION_UNAVAILABLE";
 
     private final AuthValidationClient authValidationClient;
     private final CreditClient creditClient;
@@ -117,7 +119,13 @@ public class ModificationTaskServiceImpl {
 
     public CreateModificationTaskResponse createModificationTask(CreateModificationTaskRequest request) {
  // 第一跳：登录态校验。createRun 服务端不校验调用方身份，防伪造责任在本服务这一侧（同 02）。
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(request.sessionToken());
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = authValidationClient.validate(request.sessionToken());
+        } catch (RuntimeException e) {
+            log.warn("auth validation did not respond: err={}", e.toString());
+            return createError(ERR_AUTH_UNAVAILABLE, "auth validation did not respond");
+        }
         if (!auth.isValid()) {
             return createError(ERR_UNAUTHENTICATED, "session token invalid: " + auth.getMessage());
         }
@@ -243,8 +251,10 @@ public class ModificationTaskServiceImpl {
             }
         }
 
- // 预扣（本地直通期间只记录意图，字段照常流转，同 02）。
-        creditClient.debit(userId, PRECHARGE_CREDITS, task.getId());
+        CreateModificationTaskResponse debitFailed = debitOrMarkFailed(task, userId);
+        if (debitFailed != null) {
+            return debitFailed;
+        }
 
  // 拉起受控运行；幂等键填任务编号，防止重试造成重复运行。规格整体作为 contextJson
  // 注入（02 的三要素键 + 05 的三键一起进去）。运行指令按 02 的自包含先例拼装：
@@ -352,7 +362,13 @@ public class ModificationTaskServiceImpl {
  // ---- 查询 ----
 
     public GetModificationTaskResponse getModificationTask(GetModificationTaskRequest request) {
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(request.sessionToken());
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = authValidationClient.validate(request.sessionToken());
+        } catch (RuntimeException e) {
+            log.warn("auth validation did not respond: err={}", e.toString());
+            return getQueryError(ERR_INTERNAL, "auth validation did not respond");
+        }
         if (!auth.isValid()) {
             return getQueryError(ERR_UNAUTHENTICATED, "session token invalid: " + auth.getMessage());
         }
@@ -382,6 +398,7 @@ public class ModificationTaskServiceImpl {
             }
             task = taskMapper.findById(task.getId());
         }
+        recomputeContinuousCompleteIfNeeded(task);
 
         return new GetModificationTaskResponse(
                 null, null,
@@ -435,7 +452,8 @@ public class ModificationTaskServiceImpl {
     }
 
  /**
- * 写终态并记录结算意图；回补金额 = 预扣 - 实结，由 CreditClient 结算时一并记录（同 02）。
+ * 先把任务标成终态且 credit_settled 保持 0，再调用结算。
+ * 结算返回 OK 后用 updateCreditSettled 写入实结金额；失败或调用无响应时不写该列。
  * updateTerminal 带非终态守卫，并发惰性推进只有一个能写上；写不上的跳过结算并返回 false，
  * 防止重复 settle，也防止登记段被并发重复触发。
  */
@@ -451,16 +469,98 @@ public class ModificationTaskServiceImpl {
         }
         task.setErrorCode(errorCode);
         task.setErrorMessage(errorMessage);
-        task.setCreditSettled(settledCredits);
+        task.setCreditSettled(0);
         task.setFinishedAt(ModificationTaskStateMachine.nowUtc());
         int updated = taskMapper.updateTerminal(task);
         if (updated == 0) {
             log.info("terminal update lost to concurrent finalization, settle skipped: task={} to={}", task.getId(), status);
             return false;
         }
-        creditClient.settle(task.getUserId(),
-                task.getCreditCharged() == null ? 0 : task.getCreditCharged(), settledCredits, task.getId());
+        settleAndRecord(task, settledCredits);
         return true;
+    }
+
+    /**
+     * 已升版成功的任务，无论是否终态，版本行两列为空时补算连续完整交易日。
+     * 补算失败不改任务终态。
+     */
+    private void recomputeContinuousCompleteIfNeeded(ModificationTaskEntity task) {
+        if (task.getRegisteredVersion() == null) {
+            return;
+        }
+        try {
+            registryService.recomputeContinuousCompleteIfBlank(task.getBaseObjectId());
+            if (!Boolean.TRUE.equals(task.getColumnsConfirmed())) {
+                taskMapper.markColumnsConfirmed(task.getId());
+            }
+        } catch (RuntimeException e) {
+            log.warn("lazy continuous-complete recompute failed: task={} objectId={} err={}",
+                    task.getId(), task.getBaseObjectId(), e.toString());
+        }
+    }
+
+    private CreateModificationTaskResponse debitOrMarkFailed(ModificationTaskEntity task, String userId) {
+        try {
+            CreditClient.CreditChangeResult debitResult =
+                    creditClient.debit(userId, PRECHARGE_CREDITS, task.getId());
+            if (debitResult != null && debitResult.isOk()) {
+                return null;
+            }
+            String code = mapDebitFailureCode(debitResult);
+            String message = debitResult == null ? "credit debit failed" : debitResult.getMessage();
+            failWithoutSettle(task, code, message);
+            return new CreateModificationTaskResponse(task.getId(), ModificationTaskStateMachine.FAILED,
+                    false, code, message);
+        } catch (RuntimeException e) {
+            log.warn("credit debit did not respond: task={} err={}", task.getId(), e.toString());
+            failWithoutSettle(task, ERR_CREDIT_DEBIT_TIMEOUT, "credit debit did not respond");
+            return new CreateModificationTaskResponse(task.getId(), ModificationTaskStateMachine.FAILED,
+                    false, ERR_CREDIT_DEBIT_TIMEOUT, "credit debit did not respond");
+        }
+    }
+
+    private void failWithoutSettle(ModificationTaskEntity task, String errorCode, String errorMessage) {
+        if (!ModificationTaskStateMachine.canTransition(task.getStatus(), ModificationTaskStateMachine.FAILED)) {
+            log.warn("illegal transition skipped: task={} from={} to={}",
+                    task.getId(), task.getStatus(), ModificationTaskStateMachine.FAILED);
+            return;
+        }
+        task.setStatus(ModificationTaskStateMachine.FAILED);
+        task.setErrorCode(errorCode);
+        task.setErrorMessage(errorMessage);
+        task.setCreditSettled(0);
+        task.setFinishedAt(ModificationTaskStateMachine.nowUtc());
+        taskMapper.updateTerminal(task);
+    }
+
+    private void settleAndRecord(ModificationTaskEntity task, int settledCredits) {
+        int charged = task.getCreditCharged() == null ? 0 : task.getCreditCharged();
+        try {
+            CreditClient.CreditChangeResult settleResult =
+                    creditClient.settle(task.getUserId(), charged, settledCredits, task.getId());
+            if (settleResult != null && settleResult.isOk()) {
+                taskMapper.updateCreditSettled(task.getId(), settledCredits);
+                task.setCreditSettled(settledCredits);
+                return;
+            }
+            log.warn("credit settle returned non-OK, credit_settled stays 0: task={} code={} message={}",
+                    task.getId(),
+                    settleResult == null ? "" : settleResult.getErrorCode(),
+                    settleResult == null ? "" : settleResult.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("credit settle did not respond, credit_settled stays 0: task={} err={}",
+                    task.getId(), e.toString());
+        }
+    }
+
+    private static String mapDebitFailureCode(CreditClient.CreditChangeResult result) {
+        if (result == null || result.getErrorCode().isEmpty()) {
+            return ERR_INTERNAL;
+        }
+        if (CreditClient.CreditChangeResult.INSUFFICIENT_CREDITS.equals(result.getErrorCode())) {
+            return ERR_CREDIT_INSUFFICIENT;
+        }
+        return result.getErrorCode();
     }
 
     private boolean isRunTerminal(String runStatus) {

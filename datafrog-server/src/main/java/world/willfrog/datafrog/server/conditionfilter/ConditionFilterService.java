@@ -38,17 +38,14 @@ import java.util.Map;
  * time_scope 而对象没有日期列时，相关标的未命中。
  * - 命中判定：条件在标的行集合（time_scope 过滤后）里存在满足的行即算该条件满足；
  * 命中值取满足行里日期列最大（最新）一行的值，没有日期列时取首个满足行。
+ * 比较与日期归一化下推到 DuckDB：isfinite(TRY_CAST(...)) 排除 NaN；日期兼容
+ * YYYY-MM-DD、YYYYMMDD、13 位毫秒。文本条件保留「等于」。
  * - 断言状态：FAIL 与 PARTIAL 算「断言未过」；NO_ASSERTIONS 没有断言可谈未过，放行。
- * - 读取上限 256MB：全量读进内存求值的进程保护，不是产品口径；超出按对象级失败如实
- * 报原因，将来需要大对象时改流式求值。
  */
 @Service
 public class ConditionFilterService {
 
     private static final Logger log = LoggerFactory.getLogger(ConditionFilterService.class);
-
- /** 执行端点单对象读取上限（字节）：全量进内存求值的进程保护，超限对象按级失败。 */
-    private static final long MAX_OBJECT_BYTES = 256L * 1024 * 1024;
 
  /** 本轮写死的五个算子（方案原文写法，中文词）。 */
     private static final String OP_EQ = "等于";
@@ -80,14 +77,10 @@ public class ConditionFilterService {
     public record ExecuteResult(List<Hit> hits, List<Miss> misses) {
     }
 
- /** 一个语义名解析出的对象与其数据快照；级失败时只带原因。 */
+ /** 一个语义名解析出的对象与其内容路径；级失败时只带原因。 */
     private record ResolvedObject(String failureReason, DataObjectRegistryService.CardView card,
-                                  ObjectDataSnapshot data) {
-    }
-
- /** 对象全量数据快照：表头列名、按列名取值的行集合、标的列与日期列的列号（-1=不存在）。 */
-    private record ObjectDataSnapshot(List<String> header, List<String[]> rows,
-                                      int symbolColumn, int dateColumn) {
+                                  String contentPath, List<String> header,
+                                  String symbolColumn, String dateColumn) {
     }
 
     private final DataObjectRegistryService registry;
@@ -131,29 +124,43 @@ public class ConditionFilterService {
     private ResolvedObject resolveObject(String userId, String semanticName, String asOf) {
         List<DataObjectRegistryService.CardView> visible = new ArrayList<>();
         DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
-                null, semanticName, null, null, null, null, null);
+                null, semanticName, null, null, null, null, userId);
         for (DataObjectRegistryService.CardView card : registry.list(filters, null, Integer.MAX_VALUE, 0).cards()) {
-            if (visibilityGuard.isVisible(card.object().owner(), userId)) {
+            if (visibilityGuard.isReadable(card.object().owner(), userId,
+                    card.object().visibility().value(), card.object().sourceType().value())) {
                 visible.add(card);
             }
         }
         if (visible.isEmpty()) {
-            return new ResolvedObject("没有挂靠对象", null, null);
+            return new ResolvedObject("没有挂靠对象", null, null, null, null, null);
         }
         if (visible.size() > 1) {
-            return new ResolvedObject("挂靠对象不唯一", null, null);
+            return new ResolvedObject("挂靠对象不唯一", null, null, null, null, null);
         }
         DataObjectRegistryService.CardView card = visible.get(0);
         try {
             String objectFailure = checkObjectUsable(card, asOf);
             if (objectFailure != null) {
-                return new ResolvedObject(objectFailure, card, null);
+                return new ResolvedObject(objectFailure, card, null, null, null, null);
             }
-            return new ResolvedObject(null, card, readSnapshot(card));
+            String contentPath = registry.activeContentPath(card.object().id());
+            List<String> header = contentStore.parquetColumns(contentPath);
+            List<String> primaryKey = card.object().primaryKey();
+            String keyColumn = primaryKey == null || primaryKey.isEmpty() ? null : primaryKey.get(0);
+            if (keyColumn != null && !header.contains(keyColumn)) {
+                keyColumn = null;
+            }
+            String dateColumn = null;
+            for (String candidate : List.of("trade_date", "date")) {
+                if (header.contains(candidate)) {
+                    dateColumn = candidate;
+                    break;
+                }
+            }
+            return new ResolvedObject(null, card, contentPath, header, keyColumn, dateColumn);
         } catch (Exception e) {
- // 数据读取故障如实进原因，不升格成 HTTP 5xx：标的是否命中本来就是逐条结论
             log.warn("条件筛选读取对象数据失败 objectId={}: {}", card.object().id(), e.getMessage());
-            return new ResolvedObject("对象数据读取失败: " + e.getMessage(), card, null);
+            return new ResolvedObject("对象数据读取失败: " + e.getMessage(), card, null, null, null, null);
         }
     }
 
@@ -177,75 +184,6 @@ public class ConditionFilterService {
         return null;
     }
 
- /**
- * 读对象全量内容并解析成快照（的读取方式）：readObjectData
- * 翻页读全（页不跨 part），按 partIndex 分组把同一 part 的页拼回该 part 的完整字节；
- * 全部 part 按序拼接算 sha256，与版本行 content_checksum（写入时全部 part 按文件名
- * 升序拼接的 sha256，partIndex 升序即文件名升序）核对——对不上说明读取不全或对象在
- * 读取间隙被改动，该对象失败不求值，不出错误结论；对上之后经存储层把 parquet 逐
- * part 解成表（入库 part 是 parquet，不是 CSV 文本，不能按文本猜）。标的列=主键首列，
- * 日期列=trade_date/date 首个命中。
- */
-    private ObjectDataSnapshot readSnapshot(DataObjectRegistryService.CardView card) {
-        java.util.TreeMap<Integer, java.io.ByteArrayOutputStream> parts = new java.util.TreeMap<>();
-        String pageToken = "";
-        long totalBytes = 0;
-        do {
-            DataObjectRegistryService.DataPageView page = registry.readObjectData(
-                    card.object().id(), 0, pageToken, 0);
-            totalBytes += page.data().length;
-            if (totalBytes > MAX_OBJECT_BYTES) {
-                throw new IllegalStateException(
-                        "对象数据超出条件筛选读取上限 " + (MAX_OBJECT_BYTES / 1024 / 1024) + "MB");
-            }
-            parts.computeIfAbsent(page.partIndex(), k -> new java.io.ByteArrayOutputStream())
-                    .writeBytes(page.data());
-            pageToken = page.nextPageToken();
-        } while (!pageToken.isBlank());
-
-        List<byte[]> ordered = new ArrayList<>();
-        for (java.io.ByteArrayOutputStream buffer : parts.values()) {
-            ordered.add(buffer.toByteArray());
-        }
-        String actual = sha256Hex(ordered);
-        if (!actual.equalsIgnoreCase(card.contentChecksum())) {
-            throw new IllegalStateException("对象内容校验不符（读到的字节与版本行 content_checksum "
-                    + "不一致，可能读取不全或对象已被改动），不求值: " + card.object().id());
-        }
-        ContentStorageService.ParquetRows table = contentStore.readParquetRows(ordered);
-        List<String> header = table.header();
-
-        List<String> primaryKey = card.object().primaryKey();
-        String keyColumn = primaryKey == null || primaryKey.isEmpty() ? null : primaryKey.get(0);
-        int symbolColumn = keyColumn == null ? -1 : header.indexOf(keyColumn);
-        int dateColumn = -1;
-        for (String candidate : List.of("trade_date", "date")) {
-            dateColumn = header.indexOf(candidate);
-            if (dateColumn >= 0) {
-                break;
-            }
-        }
-        return new ObjectDataSnapshot(header, table.rows(), symbolColumn, dateColumn);
-    }
-
- /** 逐 part 流式算 sha256（与版本行 content_checksum 的拼接定义同口径，不整读）。 */
-    private static String sha256Hex(List<byte[]> partsInOrder) {
-        java.security.MessageDigest digest;
-        try {
-            digest = java.security.MessageDigest.getInstance("SHA-256");
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException("SHA-256 不可用", e);
-        }
-        for (byte[] part : partsInOrder) {
-            digest.update(part);
-        }
-        StringBuilder hex = new StringBuilder();
-        for (byte b : digest.digest()) {
-            hex.append(String.format("%02x", b));
-        }
-        return hex.toString();
-    }
-
  /** 单个标的的求值：逐条件推进，首个不满足即记 miss；全部满足记 hit。 */
     private void evaluateSymbol(String symbol, List<ConditionItem> conditions,
                                 Map<String, ResolvedObject> resolved, List<Hit> hits, List<Miss> misses) {
@@ -256,184 +194,63 @@ public class ConditionFilterService {
                 misses.add(new Miss(symbol, item.semanticName() + ": " + object.failureReason()));
                 return;
             }
-            String failure = evaluateCondition(symbol, item, object);
-            if (failure != null) {
-                misses.add(new Miss(symbol, failure));
+            EvalOutcome eval = evaluateCondition(symbol, item, object);
+            if (eval.failure() != null) {
+                misses.add(new Miss(symbol, eval.failure()));
                 return;
             }
-            matched.add(latestMatch(symbol, item, object));
+            matched.add(new MatchedValue(item.semanticName(), eval.value(), eval.date()));
         }
         hits.add(new Hit(symbol, List.copyOf(matched)));
     }
 
+    private record EvalOutcome(String failure, String value, String date) {
+    }
+
  /**
- * 单条件求值：标的行集合（time_scope 过滤后）里存在满足行=通过。返回失败原因或 null。
+ * 单条件求值下推到 DuckDB。标的行集合（time_scope 过滤后）里存在满足行=通过。
  */
-    private String evaluateCondition(String symbol, ConditionItem item, ResolvedObject object) {
-        ObjectDataSnapshot data = object.data();
+    private EvalOutcome evaluateCondition(String symbol, ConditionItem item, ResolvedObject object) {
         String operator = item.operator();
         if (!isSupportedOperator(operator)) {
-            return "条件不成立: " + item.semanticName() + " 算子不支持（本轮写死: 等于/大于/大于等于/小于/小于等于）: "
-                    + operator;
+            return new EvalOutcome("条件不成立: " + item.semanticName()
+                    + " 算子不支持（本轮写死: 等于/大于/大于等于/小于/小于等于）: " + operator, null, null);
         }
-        if (data.symbolColumn() < 0) {
-            return item.semanticName() + ": 对象没有可用的标的列（主键首列不在数据表头）";
+        if (object.symbolColumn() == null) {
+            return new EvalOutcome(item.semanticName() + ": 对象没有可用的标的列（主键首列不在数据表头）",
+                    null, null);
         }
- // 行集合先按标的列筛
-        List<String[]> symbolRows = new ArrayList<>();
-        for (String[] row : data.rows()) {
-            if (symbol.equals(cellAt(row, data.symbolColumn()))) {
-                symbolRows.add(row);
-            }
+        boolean hasTimeScope = item.timeScope() != null
+                && ((item.timeScope().from() != null && !item.timeScope().from().isBlank())
+                || (item.timeScope().to() != null && !item.timeScope().to().isBlank()));
+        if (hasTimeScope && object.dateColumn() == null) {
+            return new EvalOutcome(item.semanticName() + ": 对象没有日期列，条件带时间范围无法求值",
+                    null, null);
         }
-        if (symbolRows.isEmpty()) {
-            return "条件不成立: 标的 " + symbol + " 在对象里没有行";
+        if (!object.header().contains(item.semanticName())) {
+            return new EvalOutcome(item.semanticName() + ": 数据表头里没有这个语义名的列", null, null);
         }
- // time_scope 再筛：日期列不存在而条件带了范围=无法求值，如实报
-        if (item.timeScope() != null && (item.timeScope().from() != null || item.timeScope().to() != null)) {
-            if (data.dateColumn() < 0) {
-                return item.semanticName() + ": 对象没有日期列，条件带时间范围无法求值";
-            }
-            symbolRows = filterByTimeScope(symbolRows, data.dateColumn(), item.timeScope());
-            if (symbolRows.isEmpty()) {
-                return "条件不成立: 标的 " + symbol + " 在时间范围内没有行";
-            }
+        String from = hasTimeScope ? item.timeScope().from() : null;
+        String to = hasTimeScope ? item.timeScope().to() : null;
+        ContentStorageService.ConditionEval eval = contentStore.evaluateCondition(
+                object.contentPath(), object.symbolColumn(), symbol, item.semanticName(),
+                operator, item.value(), object.dateColumn(), from, to);
+        if (eval.symbolRowCount() == 0) {
+            return new EvalOutcome("条件不成立: 标的 " + symbol + " 在对象里没有行", null, null);
         }
-        int valueColumn = data.header().indexOf(item.semanticName());
-        if (valueColumn < 0) {
-            return item.semanticName() + ": 数据表头里没有这个语义名的列";
+        if (hasTimeScope && eval.scopedRowCount() == 0) {
+            return new EvalOutcome("条件不成立: 标的 " + symbol + " 在时间范围内没有行", null, null);
         }
-        for (String[] row : symbolRows) {
-            if (compareSatisfied(cellAt(row, valueColumn), operator, item.value())) {
-                return null;
-            }
+        if (eval.value() == null) {
+            return new EvalOutcome("条件不成立: " + item.semanticName() + " " + operator + " " + item.value(),
+                    null, null);
         }
-        return "条件不成立: " + item.semanticName() + " " + operator + " " + item.value();
-    }
-
- /** 命中明细：满足行里日期列最大的那行（没有日期列取首个满足行）。 */
-    private MatchedValue latestMatch(String symbol, ConditionItem item, ResolvedObject object) {
-        ObjectDataSnapshot data = object.data();
-        int valueColumn = data.header().indexOf(item.semanticName());
-        String[] best = null;
-        for (String[] row : data.rows()) {
-            if (!symbol.equals(cellAt(row, data.symbolColumn()))) {
-                continue;
-            }
-            if (item.timeScope() != null && data.dateColumn() >= 0
-                    && !inTimeScope(cellAt(row, data.dateColumn()), item.timeScope())) {
-                continue;
-            }
-            if (compareSatisfied(cellAt(row, valueColumn), item.operator(), item.value())) {
-                if (best == null || (data.dateColumn() >= 0
-                        && normalizeDate(cellAt(row, data.dateColumn()))
-                        .compareTo(normalizeDate(cellAt(best, data.dateColumn()))) > 0)) {
-                    best = row;
-                }
-            }
-        }
-        String date = best == null || data.dateColumn() < 0 ? null
-                : normalizeDate(cellAt(best, data.dateColumn()));
-        return new MatchedValue(item.semanticName(), best == null ? null : cellAt(best, valueColumn), date);
-    }
-
- /** 行集合的 time_scope 过滤（闭区间，YYYY-MM-DD 字典序比较；行值先归一化）。 */
-    private List<String[]> filterByTimeScope(List<String[]> rows, int dateColumn, TimeScope scope) {
-        List<String[]> kept = new ArrayList<>();
-        for (String[] row : rows) {
-            if (inTimeScope(cellAt(row, dateColumn), scope)) {
-                kept.add(row);
-            }
-        }
-        return kept;
-    }
-
-    private boolean inTimeScope(String cellValue, TimeScope scope) {
-        String date = normalizeDate(cellValue);
-        if (date == null) {
-            return false;
-        }
-        if (scope.from() != null && !scope.from().isBlank() && date.compareTo(scope.from()) < 0) {
-            return false;
-        }
-        if (scope.to() != null && !scope.to().isBlank() && date.compareTo(scope.to()) > 0) {
-            return false;
-        }
-        return true;
-    }
-
- /**
- * 日期值归一化成 YYYY-MM-DD：本形态直接用；8 位无杠补杠；13 位毫秒时间戳换算
- * （主仓库数据集存在这两种历史形态， 记录过）；其余形态回 null（不可比）。
- */
-    private static String normalizeDate(String raw) {
-        if (raw == null) {
-            return null;
-        }
-        String v = raw.trim();
-        if (v.matches("\\d{4}-\\d{2}-\\d{2}")) {
-            return v;
-        }
-        if (v.matches("\\d{8}")) {
-            return v.substring(0, 4) + "-" + v.substring(4, 6) + "-" + v.substring(6, 8);
-        }
-        if (v.matches("\\d{13}")) {
-            return java.time.Instant.ofEpochMilli(Long.parseLong(v))
-                    .atZone(java.time.ZoneId.of("Asia/Shanghai"))
-                    .toLocalDate().toString();
-        }
-        return null;
+        return new EvalOutcome(null, eval.value(), eval.date());
     }
 
     private static boolean isSupportedOperator(String operator) {
         return OP_EQ.equals(operator) || OP_GT.equals(operator) || OP_GTE.equals(operator)
                 || OP_LT.equals(operator) || OP_LTE.equals(operator);
-    }
-
- /**
- * 算子比较：两边都能解成数值时按数值比较（金融字段的正常形态）；「等于」额外接受
- * 字符串等值（文本类字段）；大小类算子遇到不可数值化的值按不满足处理，由调用方
- * 统一记「条件不成立」。
- */
-    private static boolean compareSatisfied(String cellValue, String operator, String expected) {
-        if (cellValue == null) {
-            return false;
-        }
-        Double left = tryDouble(cellValue.trim());
-        Double right = tryDouble(expected == null ? null : expected.trim());
-        if (left != null && right != null) {
-            return switch (operator) {
-                case OP_EQ -> left.doubleValue() == right.doubleValue();
-                case OP_GT -> left > right;
-                case OP_GTE -> left >= right;
-                case OP_LT -> left < right;
-                case OP_LTE -> left <= right;
-                default -> false;
-            };
-        }
-        if (OP_EQ.equals(operator)) {
-            return cellValue.trim().equals(expected == null ? null : expected.trim());
-        }
-        return false;
-    }
-
-    private static Double tryDouble(String raw) {
-        if (raw == null || raw.isEmpty()) {
-            return null;
-        }
-        try {
-            return Double.parseDouble(raw);
-        } catch (NumberFormatException e) {
-            return null;
-        }
-    }
-
- /** 行数组越界防御：短行缺的列当 null。 */
-    private static String cellAt(String[] row, int column) {
-        if (column < 0 || column >= row.length) {
-            return null;
-        }
-        return row[column];
     }
 
 }

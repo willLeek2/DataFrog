@@ -4,29 +4,50 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.google.protobuf.ByteString;
 import com.google.protobuf.util.JsonFormat;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import world.willfrog.datafrog.idl.DataObjectCard;
 import world.willfrog.datafrog.idl.DeleteDataObjectRequest;
 import world.willfrog.datafrog.idl.DeleteDataObjectResponse;
+import world.willfrog.datafrog.idl.ErrorCode;
 import world.willfrog.datafrog.idl.ExportDataObjectRequest;
 import world.willfrog.datafrog.idl.ExportDataObjectResponse;
 import world.willfrog.datafrog.idl.ExportShard;
+import world.willfrog.datafrog.idl.Frequency;
+import world.willfrog.datafrog.idl.GenMethod;
+import world.willfrog.datafrog.idl.GetAvailabilityAssertionsRequest;
+import world.willfrog.datafrog.idl.GetAvailabilityAssertionsResponse;
+import world.willfrog.datafrog.idl.GetDataObjectFreshnessRequest;
+import world.willfrog.datafrog.idl.GetDataObjectFreshnessResponse;
 import world.willfrog.datafrog.idl.GetDataObjectRequest;
 import world.willfrog.datafrog.idl.GetDataObjectResponse;
 import world.willfrog.datafrog.idl.ListDataObjectsRequest;
 import world.willfrog.datafrog.idl.ListDataObjectsResponse;
+import world.willfrog.datafrog.idl.RegisterDataObjectRequest;
+import world.willfrog.datafrog.idl.RegisterDataObjectResponse;
+import world.willfrog.datafrog.idl.ResultInfo;
+import world.willfrog.datafrog.idl.SemanticRef;
+import world.willfrog.datafrog.idl.SourceType;
+import world.willfrog.datafrog.idl.Visibility;
 import world.willfrog.datafrog.server.maintenance.ExportRateLimitedException;
 import world.willfrog.datafrog.server.maintenance.ExportRateLimiter;
+import world.willfrog.datafrog.server.maintenance.MaintenanceAccessGuard;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
+import world.willfrog.datafrog.server.objectdata.service.ArchiveFillService;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
+import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 import world.willfrog.datafrog.server.rpc.DataObjectServiceImpl;
 
 import jakarta.servlet.http.HttpServletRequest;
@@ -36,12 +57,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Locale;
 
 /**
  * 数据对象的 HTTP 入口：列表、详情、删除、导出、分片下载。进程内直调 01 的 bean（不经 Dubbo）。
  *
  * 应答原则：01 信封 ok=true 透出 proto 转 JSON 的业务字段，ok=false 按方案映射表落成
- * problem+json。可见性骨架（VisibilityGuard）在详情/删除/导出/下载前判定，列表逐张过滤。
+ * problem+json。列表、详情、导出、下载走可读判定；删除与申请公开走属主可写。
  *
  * total 的取舍：proto 列表应答是有意设计的纯分页枚举（不带总数），HTTP 列表另经服务层
  * 旁路取过滤后计数（ 起 total 与 nextPageToken 都按过滤后口径）；
@@ -62,6 +84,8 @@ public class DataObjectController {
     private final ExportFileSupport exportFiles;
     private final ExportRateLimiter exportRateLimiter;
     private final ObjectMapper objectMapper;
+    private final MaintenanceAccessGuard maintenanceAccessGuard;
+    private final ArchiveFillService archiveFillService;
 
     public DataObjectController(DataObjectServiceImpl dataObjectService,
                                 DataObjectRegistryService registry,
@@ -69,7 +93,9 @@ public class DataObjectController {
                                 ErrorMapping errorMapping,
                                 ExportFileSupport exportFiles,
                                 ExportRateLimiter exportRateLimiter,
-                                ObjectMapper objectMapper) {
+                                ObjectMapper objectMapper,
+                                MaintenanceAccessGuard maintenanceAccessGuard,
+                                ArchiveFillService archiveFillService) {
         this.dataObjectService = dataObjectService;
         this.registry = registry;
         this.visibilityGuard = visibilityGuard;
@@ -77,6 +103,8 @@ public class DataObjectController {
         this.exportFiles = exportFiles;
         this.exportRateLimiter = exportRateLimiter;
         this.objectMapper = objectMapper;
+        this.maintenanceAccessGuard = maintenanceAccessGuard;
+        this.archiveFillService = archiveFillService;
     }
 
  /**
@@ -88,10 +116,9 @@ public class DataObjectController {
  * 过滤参数七个，参数名与 proto 字段名一致，全部可选：filter_semantic_name、
  * filter_field_name、filter_coverage_scope_substring、filter_coverage_start_from、
  * filter_coverage_end_to、filter_freshness_since、filter_assertion_status。
- * filter_owner 不接受调用方传入（bob 必写句）：请求里出现该参数名直接 400，
- * 服务端固定填当前登录用户——所以七个参数都留空时 HTTP 列表也只列这个用户
- * 自己的对象，与 01 的全库分页不同；全库分页行为保留给进程内不带属主条件的
- * 内部调用。HTTP 面与主仓库工具路径同口径（属主过滤是平台对自己列表的约束）。
+ * filter_owner 不接受调用方传入：请求里出现该参数名直接 400，
+ * 服务端固定填当前登录用户。SQL 计入该用户自己的对象、visibility=public 的对象、
+ * source_type=system 的对象；pending_public 只经属主分支计入。
  *
  * total 与 nextPageToken 都按过滤后计数（bob 必写句）：nextPageToken 直接透传
  * proto 应答（rpc 层已按「offset+本页条数<过滤后总数」推进）；total 经旁路一次
@@ -140,9 +167,8 @@ public class DataObjectController {
         }
         ArrayNode items = objectMapper.createArrayNode();
         for (var card : response.getCardsList()) {
- // 属主已在 SQL 层过滤，这里保留逐卡判定作为将来可见性档位扩展的接缝
- // （骨架期唯一规则仍是 owner 相等，注入属主后恒可见）
-            if (!visibilityGuard.isVisible(card.getOwner(), userId)) {
+            if (!visibilityGuard.isReadable(card.getOwner(), userId,
+                    enumLiteral(card.getVisibility()), enumLiteral(card.getSourceType()))) {
                 continue;
             }
             items.add(objectMapper.readTree(JsonFormat.printer().print(card)));
@@ -161,7 +187,7 @@ public class DataObjectController {
         return body;
     }
 
- /** GET /data-objects/{id}：详情。不可见归 403 FORBIDDEN_VISIBILITY，与方案映射表一致。 */
+ /** GET /data-objects/{id}：详情。不可读归 403 FORBIDDEN_VISIBILITY，与方案映射表一致。 */
     @GetMapping("/data-objects/{objectId}")
     public JsonNode get(@PathVariable String objectId, HttpServletRequest request) throws IOException {
         String userId = AuthContext.requireUserId(request);
@@ -170,15 +196,13 @@ public class DataObjectController {
         if (!response.getResult().getOk()) {
             throw errorMapping.fromResultInfo(response.getResult());
         }
-        visibilityGuard.requireVisible(response.getCard().getOwner(), userId);
+        requireReadableCard(response.getCard(), userId);
         return objectMapper.readTree(JsonFormat.printer().print(response.getCard()));
     }
 
  /**
- * DELETE /data-objects/{id}：软删。
- * 方案新增规则，审查时确认：删除仅限属主。骨架期可见性唯一规则就是 owner 相等，
- * requireVisible 在这里同时充当删除的属主校验；将来可见性档位扩展后（如系统来源
- * 全员可见），此处必须单独保留属主判断，不能再复用可见性结论。
+ * DELETE /data-objects/{id}：软删。删除走属主可写（owner 相等），不走可读。
+ * 他人公开对象与系统对象对普通用户只读，删除会被拒绝。
  */
     @DeleteMapping("/data-objects/{objectId}")
     public ResponseEntity<Void> delete(@PathVariable String objectId, HttpServletRequest request) {
@@ -224,7 +248,7 @@ public class DataObjectController {
         if (!existing.getResult().getOk()) {
             throw errorMapping.fromResultInfo(existing.getResult());
         }
-        visibilityGuard.requireVisible(existing.getCard().getOwner(), userId);
+        requireReadableCard(existing.getCard(), userId);
         try {
             exportRateLimiter.tryAcquire(userId, objectId);
         } catch (ExportRateLimitedException e) {
@@ -271,7 +295,7 @@ public class DataObjectController {
         if (!existing.getResult().getOk()) {
             throw errorMapping.fromResultInfo(existing.getResult());
         }
-        visibilityGuard.requireVisible(existing.getCard().getOwner(), userId);
+        requireReadableCard(existing.getCard(), userId);
         int effectiveVersion = resolveVersion(version, existing.getCard().getCurrentVersion());
         Path file = exportFiles.resolveShardFile(objectId, effectiveVersion, fileName);
         if (!Files.isRegularFile(file)) {
@@ -300,6 +324,99 @@ public class DataObjectController {
         try (InputStream in = Files.newInputStream(file)) {
             in.transferTo(response.getOutputStream());
         }
+    }
+
+    /** GET /data-objects/{id}/freshness：登录且可读，转到现有 RPC getDataObjectFreshness。 */
+    @GetMapping("/data-objects/{objectId}/freshness")
+    public JsonNode freshness(@PathVariable String objectId, HttpServletRequest request) throws IOException {
+        String userId = AuthContext.requireUserId(request);
+        GetDataObjectResponse existing = dataObjectService.getDataObject(
+                GetDataObjectRequest.newBuilder().setObjectId(objectId).build());
+        if (!existing.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(existing.getResult());
+        }
+        requireReadableCard(existing.getCard(), userId);
+        GetDataObjectFreshnessResponse response = dataObjectService.getDataObjectFreshness(
+                GetDataObjectFreshnessRequest.newBuilder().setObjectId(objectId).build());
+        if (!response.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(response.getResult());
+        }
+        return stripResult(objectMapper.readTree(JsonFormat.printer().print(response)));
+    }
+
+    /** GET /data-objects/{id}/assertions：登录且可读，转到现有 RPC getAvailabilityAssertions。 */
+    @GetMapping("/data-objects/{objectId}/assertions")
+    public JsonNode assertions(@PathVariable String objectId, HttpServletRequest request) throws IOException {
+        String userId = AuthContext.requireUserId(request);
+        GetDataObjectResponse existing = dataObjectService.getDataObject(
+                GetDataObjectRequest.newBuilder().setObjectId(objectId).build());
+        if (!existing.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(existing.getResult());
+        }
+        requireReadableCard(existing.getCard(), userId);
+        GetAvailabilityAssertionsResponse response = dataObjectService.getAvailabilityAssertions(
+                GetAvailabilityAssertionsRequest.newBuilder().setObjectId(objectId).build());
+        if (!response.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(response.getResult());
+        }
+        return stripResult(objectMapper.readTree(JsonFormat.printer().print(response)));
+    }
+
+    /**
+     * POST /data-objects/archive：三参数归档。JSON 收表格序号、名称、说明。
+     * 服务端填充语义引用、主键、覆盖起止后走现有登记校验。
+     */
+    @PostMapping(value = "/data-objects/archive", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public JsonNode archive(@RequestBody JsonNode body, HttpServletRequest request) throws IOException {
+        String userId = AuthContext.requireUserId(request);
+        String tableId = firstNonBlank(body, "tableId", "table_id", "tableSerial", "table_serial");
+        String name = textField(body, "name");
+        String description = textField(body, "description");
+        DataObjectRegistryService.RegisterCommand cmd;
+        try {
+            cmd = archiveFillService.fill(userId, tableId, name, description);
+        } catch (ObjectStoreExceptions.InvalidArgumentException e) {
+            throw errorMapping.invalidArgument(e.getMessage());
+        }
+        RegisterDataObjectResponse response = dataObjectService.registerDataObject(toRegisterRequest(cmd));
+        if (!response.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(response.getResult());
+        }
+        return objectMapper.readTree(JsonFormat.printer().print(response.getCard()));
+    }
+
+    /** POST /data-objects/{id}/publish-request：属主可写，PRIVATE → PENDING_PUBLIC。 */
+    @PostMapping("/data-objects/{objectId}/publish-request")
+    public JsonNode publishRequest(@PathVariable String objectId, HttpServletRequest request) throws IOException {
+        String userId = AuthContext.requireUserId(request);
+        DataObjectCard card = requireExistingCard(objectId);
+        visibilityGuard.requireVisible(card.getOwner(), userId);
+        return cardJson(callRegistry(() -> registry.requestPublish(objectId)));
+    }
+
+    /**
+     * POST /data-objects/{id}/publish-review：管理员审核。
+     * JSON {"decision":"APPROVE"|"REJECT"}。空名单由 MaintenanceAccessGuard 返回 403。
+     */
+    @PostMapping(value = "/data-objects/{objectId}/publish-review", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public JsonNode publishReview(@PathVariable String objectId, @RequestBody JsonNode body,
+                                  HttpServletRequest request) throws IOException {
+        String userId = AuthContext.requireUserId(request);
+        maintenanceAccessGuard.requireAdmin(userId);
+        requireExistingCard(objectId);
+        String decision = textField(body, "decision");
+        if (decision == null) {
+            throw errorMapping.invalidArgument("decision 不能为空（APPROVE 或 REJECT）");
+        }
+        boolean approve;
+        if ("APPROVE".equals(decision)) {
+            approve = true;
+        } else if ("REJECT".equals(decision)) {
+            approve = false;
+        } else {
+            throw errorMapping.invalidArgument("decision 须为 APPROVE 或 REJECT: " + decision);
+        }
+        return cardJson(callRegistry(() -> registry.reviewPublish(objectId, approve)));
     }
 
  /** proto3 builder 的 setString 不接受 null，HTTP 参数缺省统一转空串。 */
@@ -359,5 +476,111 @@ public class DataObjectController {
     private static String downloadUrl(String objectId, int version, String fileName) {
         return SessionAuthFilter.API_PREFIX + "/data-objects/" + objectId
                 + "/export/shards/" + fileName + "?version=" + version;
+    }
+
+    private void requireReadableCard(DataObjectCard card, String userId) {
+        visibilityGuard.requireReadable(card.getOwner(), userId,
+                enumLiteral(card.getVisibility()), enumLiteral(card.getSourceType()));
+    }
+
+    private DataObjectCard requireExistingCard(String objectId) {
+        GetDataObjectResponse existing = dataObjectService.getDataObject(
+                GetDataObjectRequest.newBuilder().setObjectId(objectId).build());
+        if (!existing.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(existing.getResult());
+        }
+        return existing.getCard();
+    }
+
+    private JsonNode cardJson(DataObjectRegistryService.CardView view) throws IOException {
+        GetDataObjectResponse response = dataObjectService.getDataObject(
+                GetDataObjectRequest.newBuilder().setObjectId(view.object().id()).build());
+        if (!response.getResult().getOk()) {
+            throw errorMapping.fromResultInfo(response.getResult());
+        }
+        return objectMapper.readTree(JsonFormat.printer().print(response.getCard()));
+    }
+
+    private DataObjectRegistryService.CardView callRegistry(
+            java.util.function.Supplier<DataObjectRegistryService.CardView> action) {
+        try {
+            return action.get();
+        } catch (ObjectStoreExceptions.InvalidArgumentException e) {
+            throw errorMapping.invalidArgument(e.getMessage());
+        } catch (ObjectStoreExceptions.ObjectNotFoundException e) {
+            throw errorMapping.fromResultInfo(ResultInfo.newBuilder()
+                    .setOk(false)
+                    .setCode(ErrorCode.OBJECT_NOT_FOUND)
+                    .setMessage(e.getMessage())
+                    .build());
+        }
+    }
+
+    private static JsonNode stripResult(JsonNode tree) {
+        if (tree instanceof ObjectNode node) {
+            node.remove("result");
+        }
+        return tree;
+    }
+
+    private static String enumLiteral(Enum<?> value) {
+        if (value == null) {
+            return "";
+        }
+        String name = value.name();
+        if (name.endsWith("_UNKNOWN")) {
+            return "";
+        }
+        return name.toLowerCase(Locale.ROOT);
+    }
+
+    private static String firstNonBlank(JsonNode body, String... keys) {
+        if (body == null || body.isNull()) {
+            return null;
+        }
+        for (String key : keys) {
+            if (!body.has(key) || body.get(key).isNull()) {
+                continue;
+            }
+            String value = body.get(key).asText();
+            if (value != null && !value.isBlank()) {
+                return value.trim();
+            }
+        }
+        return null;
+    }
+
+    private static String textField(JsonNode body, String key) {
+        if (body == null || !body.has(key) || body.get(key).isNull()) {
+            return null;
+        }
+        String value = body.get(key).asText();
+        return value == null || value.isBlank() ? null : value.trim();
+    }
+
+    private static RegisterDataObjectRequest toRegisterRequest(DataObjectRegistryService.RegisterCommand cmd) {
+        RegisterDataObjectRequest.Builder b = RegisterDataObjectRequest.newBuilder()
+                .setName(cmd.name())
+                .setDescription(cmd.description())
+                .setSourceType(SourceType.valueOf(cmd.sourceType().toUpperCase(Locale.ROOT)))
+                .setOwner(cmd.owner())
+                .setVisibility(Visibility.valueOf(cmd.visibility().toUpperCase(Locale.ROOT)))
+                .setCoverageScope(cmd.coverageScope() == null ? "" : cmd.coverageScope())
+                .setFrequency(Frequency.valueOf(cmd.frequency().toUpperCase(Locale.ROOT)))
+                .setGenMethod(GenMethod.valueOf(cmd.genMethod().toUpperCase(Locale.ROOT)))
+                .setGenTask(cmd.genTask() == null ? "" : cmd.genTask())
+                .addAllInputs(cmd.inputs() == null ? java.util.List.of() : cmd.inputs())
+                .addAllPrimaryKey(cmd.primaryKey() == null ? java.util.List.of() : cmd.primaryKey())
+                .setExportFormat(cmd.exportFormat() == null ? "" : cmd.exportFormat())
+                .setCompression(cmd.compression() == null ? "" : cmd.compression())
+                .setCoverageStart(cmd.coverageStart() == null ? "" : cmd.coverageStart())
+                .setCoverageEnd(cmd.coverageEnd() == null ? "" : cmd.coverageEnd())
+                .setCsvContent(ByteString.copyFrom(cmd.csvContent() == null ? new byte[0] : cmd.csvContent()));
+        if (cmd.semanticRefs() != null) {
+            for (var ref : cmd.semanticRefs()) {
+                b.addSemanticRefs(SemanticRef.newBuilder().setName(ref.name()).setVersion(ref.version()));
+            }
+        }
+        return b.build();
     }
 }
