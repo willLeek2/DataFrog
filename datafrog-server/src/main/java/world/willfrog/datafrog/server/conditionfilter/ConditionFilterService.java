@@ -15,24 +15,24 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 条件筛选的执行段。改前没有：需求把「一句话条件解析成结构化清单、
- * 用户确认、确认后按口径查询并计算」描述成三段动作，方案落成两个端点，本类承担执行端点的
+ * 条件筛选的执行段。需求把「一句话条件解析成结构化清单、
+ * 用户确认、确认后按定义查询并计算」描述成三段动作，方案落成两个端点，本类承担执行端点的
  * 求值；解析端点要新增大模型聊天调用，编码，与本段互不阻塞。
  *
- * 执行语义按方案五条（bob 必写句展开）：
- * - 语义名找对象用字段等值匹配（04 过滤组的 filter_field_name 同一条 SQL），不是名字前缀；
+ * 执行语义按方案五条：
+ * - 语义名找对象用字段等值匹配（filter_field_name 同一条 SQL），不是名字前缀；
  * 同一个数据对象在一次执行里只读取一次内容，再在读到的内容上对整个股票池求值。
  * - 一个语义名挂到多个对当前用户可见的对象时，相关标的未命中，原因「挂靠对象不唯一」。
- * - 缺省的口径日期用该对象的 coverage_end；断言未过或覆盖不到该日期的未命中，
+ * - 缺省日期用该对象的 coverage_end；断言未过或覆盖不到该日期的未命中，
  * 不把有空洞的日子当成有值。
  * - 算子本轮写死一组：等于、大于、大于等于、小于、小于等于；清单外的算子按未命中处理。
- * - 可见性逐对象生效，但 frog 对「存在但不可见回 403 还是 404」拍板之前，未命中原因
- * 不写「对象不可见」，与「没有挂靠对象」同一句表述——不给人拿股票池探测对象是否存在。
+ * - 可见性逐对象生效。未命中原因不写「对象不可见」，与「没有挂靠对象」同一句表述，
+ * 调用方无法拿股票池探测对象是否存在。
  *
- * 方案没逐字写到的读法（解释性决定，送节点 c 审查时逐条列明）：
+ * 方案没逐字写到的读法：
  * - 列映射：semantic_name 与数据的列名等值——parquet 列名即写入时 CSV 表头列名
- * （writePart 原样保留），与「语义定义就是字段级语义单元」的 04 注释同口径。
- * - 标的列：对象登记的主键首列（01 契约既有字段，不自造列名约定）；主键空或首列不在
+ * （writePart 原样保留），与「语义定义就是字段级语义单元」一致。
+ * - 标的列：对象登记的主键首列（对象存储既有字段，不自造列名约定）；主键空或首列不在
  * 表头，该对象上所有标的未命中。
  * - 日期列：表头中名为 trade_date 或 date 的首列（主仓库数据集惯例列名）；条件带
  * time_scope 而对象没有日期列时，相关标的未命中。
@@ -54,7 +54,7 @@ public class ConditionFilterService {
     private static final String OP_LT = "小于";
     private static final String OP_LTE = "小于等于";
 
- /** 执行请求（HTTP 反序列化用 Jackson，键名 camelCase 与 02/05 既有 HTTP 体一致）。 */
+ /** 执行请求（HTTP 反序列化用 Jackson，键名 camelCase 与既有 HTTP 体一致）。 */
     public record TimeScope(String from, String to) {
     }
 
@@ -77,7 +77,7 @@ public class ConditionFilterService {
     public record ExecuteResult(List<Hit> hits, List<Miss> misses) {
     }
 
- /** 一个语义名解析出的对象与其内容路径；级失败时只带原因。 */
+ /** 一个语义名解析出的对象与其内容路径；解析失败时只带原因。 */
     private record ResolvedObject(String failureReason, DataObjectRegistryService.CardView card,
                                   String contentPath, List<String> header,
                                   String symbolColumn, String dateColumn) {
@@ -165,7 +165,7 @@ public class ConditionFilterService {
     }
 
  /**
- * 对象级前置检查（freshness 与断言，04 的服务实现进程内直调；一次 freshness 同时
+ * 对象级前置检查（freshness 与断言，对象登记服务进程内直调；一次 freshness 同时
  * 拿断言汇总与覆盖末端）：断言 FAIL/PARTIAL 未过；as_of 非空时要求 coverage_end
  * 达到该日期（缺省口径=各对象最新覆盖，天然满足不比较）。返回失败原因，null=可用。
  */

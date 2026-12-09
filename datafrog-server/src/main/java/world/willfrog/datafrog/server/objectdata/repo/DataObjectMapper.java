@@ -222,7 +222,7 @@ public interface DataObjectMapper {
             """)
     long countFiltered(@Param("f") ListFilters f);
 
- /** 软删对象分页（ 清理执行体扫描到期候选用）。 */
+ /** 软删对象分页：清理执行体扫描到期对象时使用。 */
     @Select("""
             SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
                 owner AS "owner", visibility AS "visibility",
@@ -248,7 +248,7 @@ public interface DataObjectMapper {
     @Update("UPDATE datafrog_data_object SET visibility = #{visibility}, updated_at = #{now} WHERE id = #{id} AND status = 'ACTIVE'")
     int updateVisibility(@Param("id") String id, @Param("visibility") String visibility, @Param("now") long now);
 
- /** 按对象 id 集合批量取行（ 语义查询的回表拼接用）。 */
+ /** 按对象 id 集合批量取行，供语义查询把命中的 id 拼回对象行。 */
     @Select("""
             <script>
             SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
@@ -267,6 +267,25 @@ public interface DataObjectMapper {
             </script>
             """)
     java.util.List<DataObjectRow> getByIds(@Param("ids") java.util.List<String> ids);
+
+    /** 按生成任务标识取未删除的对象行，审核登记时用来判断该任务是否已经落过对象。 */
+    @Select("""
+            SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
+                owner AS "owner", visibility AS "visibility",
+                semantic_refs::text AS "semanticRefsJson", coverage_scope AS "coverageScope",
+                frequency AS "frequency", gen_method AS "genMethod", gen_task AS "genTask",
+                inputs::text AS "inputsJson", primary_key::text AS "primaryKeyJson",
+                assertions::text AS "assertionsJson",
+                adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
+                export_format AS "exportFormat", compression AS "compression", status AS "status",
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
+            FROM datafrog_data_object
+            WHERE gen_task = #{genTask} AND status = 'ACTIVE'
+            ORDER BY id
+            """)
+    java.util.List<DataObjectRow> listByGenTask(@Param("genTask") String genTask);
 
  /** 表存在性检查（建表脚本可重复执行；缺失=部署链路没跑 DDL，加载器据此 fail-fast）。 */
     @Select("SELECT to_regclass('datafrog_data_object') IS NOT NULL")

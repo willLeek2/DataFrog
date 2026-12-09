@@ -36,8 +36,7 @@ public class AgentRunClient {
  * 拉起一次受控 Agent 运行。任务规格三要素（行为边界、输出格式、时限）经 contextJson 注入；
  * idempotencyKey 填任务编号，防止本类调用方重试造成重复运行。
  * stageConfigJson 非空时写入 createRun 请求（主仓库契约字段 11，注释写明「各阶段 LLM 配置」），
- * 服务端合并规则是逐字段以运行自带值优先于本地默认，用于按任务指定便宜模型
- * （frog 2026-10-26：测试尽量用便宜模型）。
+ * 服务端合并规则是逐字段以运行自带值优先于本地默认，用于按任务指定模型。
  * generateArtifacts=true 时置 generate_artifacts（主仓库契约字段 12）：
  * 请求服务端把运行的交付文件收成交付产物附件（type=run_output）。
  * 五参入口把该开关设为 true，生成任务与修改任务共用。
@@ -97,8 +96,8 @@ public class AgentRunClient {
     }
 
  /**
- * 列出一次运行的产物附件清单（ 登记段取回运行产出的 CSV 用）。
- * 06 交付的 Agent 运行结果读取面：产物文件经 ListArtifacts + DownloadArtifact 取回，
+ * 列出一次运行的产物附件清单，供登记段取回运行产出的 CSV。
+ * Agent 运行结果读取面：产物文件经 ListArtifacts + DownloadArtifact 取回，
  * 而不是塞在 GetResult 的 answer 文本里（文本通道不保证完整，文件通道才是契约产物）。
  */
     public List<AgentArtifactMessage> listRunArtifacts(String userId, String runId) {

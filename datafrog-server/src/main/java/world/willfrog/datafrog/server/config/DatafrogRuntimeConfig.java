@@ -45,7 +45,7 @@ public class DatafrogRuntimeConfig {
     /** 清理执行体的周期间隔毫秒（默认六小时）。 */
     private Long maintenanceSweepIntervalMs;
 
- /** 维护端点的管理员用户 id 清单（逗号分隔； ，默认空=全部拒绝）。 */
+ /** 维护端点的管理员用户 id 清单（逗号分隔，默认空=全部拒绝）。 */
     private String maintenanceAdminUserIds;
 
     public String getAuthPassthroughUserId() {

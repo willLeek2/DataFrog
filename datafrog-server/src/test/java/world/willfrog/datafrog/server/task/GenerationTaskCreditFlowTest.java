@@ -48,8 +48,10 @@ class GenerationTaskCreditFlowTest {
         taskMapper = mock(GenerationTaskMapper.class);
         GenerationProductStore productStore = mock(GenerationProductStore.class);
         DataObjectRegistryService registryService = mock(DataObjectRegistryService.class);
+        TaskCreditSupport taskCreditSupport =
+                new TaskCreditSupport(authValidationClient, creditClient, agentRunClient);
         service = new GenerationTaskServiceImpl(
-                authValidationClient, creditClient, agentRunClient, taskMapper,
+                taskCreditSupport, creditClient, agentRunClient, taskMapper,
                 new ProductionResultValidator(), productStore, registryService);
         when(authValidationClient.validate(anyString()))
                 .thenReturn(AuthValidationClient.AuthValidationResult.valid("7"));

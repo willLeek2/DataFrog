@@ -1,5 +1,7 @@
 package world.willfrog.datafrog.server.httpapi;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -28,6 +30,8 @@ import java.io.IOException;
 @Component
 public class SessionAuthFilter extends OncePerRequestFilter {
 
+    private static final Logger log = LoggerFactory.getLogger(SessionAuthFilter.class);
+
     /** 对外路径前缀：边缘反向代理按此前缀把数据平台请求送到本端口（见 application.yml 注释）。 */
     static final String API_PREFIX = "/api/data-platform/v1";
 
@@ -54,7 +58,16 @@ public class SessionAuthFilter extends OncePerRequestFilter {
                     "缺少登录态凭证（Authorization: Bearer <token> 或查询参数 token）"));
             return;
         }
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(token);
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = authValidationClient.validate(token);
+        } catch (Exception e) {
+            // 过滤器在 MVC 之前执行，远程校验超时或运行时失败不会进 GlobalExceptionHandler。
+            log.warn("auth validation did not respond: err={}", e.toString());
+            problemResponses.writeTo(response, problemResponses.build(HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTH_VALIDATION_UNAVAILABLE", "登录态校验服务暂不可用"));
+            return;
+        }
         if (!auth.isValid()) {
             problemResponses.writeTo(response, problemResponses.build(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED",
                     "登录态校验未通过: " + (auth.getMessage() == null ? "unknown" : auth.getMessage())));

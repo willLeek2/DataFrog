@@ -1,15 +1,14 @@
 -- 保留策略、留存核验与导出限额的库表增量。
--- 纪律与生成任务表守卫一致：可重复执行、不使用迁移框架、泳道部署进程启动前按版本号顺序执行
--- （01 的建表在 v1、04 的增量在 v2、05 的增量在 v3；三个文件的列与表互不重叠，
+-- 纪律与生成任务表守卫一致：可重复执行、不使用迁移框架、部署进程启动前按版本号顺序执行
+-- （对象存储建表在 v1、列表过滤增量在 v2、留存与导出限额增量在 v3；三个文件的列与表互不重叠，
 -- 可重复执行保证先后执行都幂等）。
 -- 启动时 RetentionSchemaGuard 检查本文件的列与表都在，缺失即启动失败。
--- 04 已合入 v1.4（20c4fe7，2026-10-28 rebase 后本分支即基于此头），执行本文件时
--- v2 的列应已在库里；两文件无重叠也无先后依赖。
+-- 执行本文件时 v2 的列应已在库里；两文件无重叠也无先后依赖。
 
 -- 对象行加保留策略两列：缺省 NULL = 永久保留 / 全保留，
--- 即维持 01 软删先行的现状；空列不改变现状，物理删除从 保留策略启用后
+-- 即维持对象存储软删先行的现状；空列不改变现状，物理删除从保留策略启用后
 -- 才可能发生。软删时间戳一并列补上——「软删之后多少天物理清理」的到期计算需要它，
--- 01 的 markDeleted 之前没记这个事实。
+-- markDeleted 之前没记这个事实。
 ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS retention_days INTEGER;
 ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS version_keep_last INTEGER;
 ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
@@ -38,7 +37,7 @@ CREATE INDEX IF NOT EXISTS idx_df_retention_check_verdict
 
 -- 导出触发限额的计数流水：每用户每日次数与同对象冷却两个
 -- 判断都查这张表；触发即记一行（导出随后成败都算一次触发，防滥用的语义如此）。
--- 两个上限值是热配置起始值（默认每日 50 次、同对象 60 秒），不写进规范篇当永久口径。
+-- 两个上限值是热配置起始值（默认每日 50 次、同对象 60 秒），可通过热配置调整。
 CREATE TABLE IF NOT EXISTS datafrog_export_rate_ledger (
     id           BIGSERIAL PRIMARY KEY,
     user_id      TEXT NOT NULL,

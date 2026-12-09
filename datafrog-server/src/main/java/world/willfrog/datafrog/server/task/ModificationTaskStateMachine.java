@@ -7,8 +7,8 @@ import java.time.ZoneOffset;
  * 修改任务状态机，纯逻辑类，不依赖 Spring 与数据库。
  * 状态集与迁移合法性镜像 GenerationTaskStateMachine；差异一处：SUCCEEDED 允许改判
  * FAILED_INCOMPLETE——修改任务的产物登记在任务置 SUCCEEDED（运行成功、已结算）之后由
- * 登记段执行，登记失败时改判 FAILED_INCOMPLETE，02 里这个状态的写入方是
- * 03 的产物保留逻辑，05 里是本任务的登记段（ModificationRegistrationService）。
+ * 登记段执行，登记失败时改判 FAILED_INCOMPLETE。生成任务里这个状态的写入方是
+ * 产物保留逻辑，修改任务里是本任务的登记段（ModificationRegistrationService）。
  *
  * 惰性超时判定同样不设后台巡检：任务是否超时只在查询时与互斥冲突处理时检查。
  */

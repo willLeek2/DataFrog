@@ -19,7 +19,7 @@ public record DataObjectVersionRow(
         String status,
         long createdAt,
         long watermarkUpdatedAt,
- // 内容物理清理时刻（ 增列）：null = 内容文件仍在；行本身永不物理删。
+ // 内容物理清理时刻：null = 内容文件仍在；行本身永不物理删。
         Long contentPurgedAt
 ) {
 }

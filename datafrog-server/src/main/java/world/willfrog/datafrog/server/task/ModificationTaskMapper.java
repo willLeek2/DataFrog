@@ -9,7 +9,7 @@ import org.apache.ibatis.annotations.Update;
 /**
  * 修改任务表的 MyBatis 映射。注解形态，不引入 XML 映射文件。
  * 方法形态镜像 GenerationTaskMapper；登记段专用的两个更新（记登记版本、登记失败置
- * FAILED_INCOMPLETE）是 05 的新增，守卫条件见各方法注释。
+ * FAILED_INCOMPLETE）是修改任务新增，守卫条件见各方法注释。
  */
 @Mapper
 public interface ModificationTaskMapper {
@@ -66,7 +66,7 @@ public interface ModificationTaskMapper {
     int updateRegisteredVersion(@Param("id") String id, @Param("registeredVersion") Integer registeredVersion);
 
  /**
- * 登记段失败：SUCCEEDED 改判 FAILED_INCOMPLETE（02 产物入库失败的同型口径，05 由登记段写）。
+ * 登记段失败：SUCCEEDED 改判 FAILED_INCOMPLETE（与生成任务产物入库失败同型，由本任务登记段写入）。
  * WHERE 守卫保证只改判一次；已是 FAILED_INCOMPLETE 的重复触发让位（终态不回改、如实留痕）。
  * 结算不动：运行真实消耗的积分已在置 SUCCEEDED 时实结，登记失败不是运行的过错。
  */

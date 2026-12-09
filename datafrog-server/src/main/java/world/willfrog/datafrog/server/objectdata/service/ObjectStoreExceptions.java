@@ -71,7 +71,7 @@ public final class ObjectStoreExceptions {
         }
     }
 
- /** 保留策略值非法（非正整数），或保留策略尚未启用（保留策略启用前带非空值登记）—— 。 */
+ /** 保留策略值非法（非正整数），或保留策略尚未启用（保留策略启用前带非空值登记）。 */
     public static final class RetentionPolicyInvalidException extends RuntimeException {
         public RetentionPolicyInvalidException(String message) {
             super(message);
@@ -79,9 +79,8 @@ public final class ObjectStoreExceptions {
     }
 
  /**
- * 升版基准不符：调用方指定的基准版本与升版事务内读到的当前有效版本不相等
- * （ 基准版本守卫的事务内形态，：
- * 核对必须与写新版本同一事务，事务外的预读不算核对）。
+ * 升版基准不符：调用方指定的基准版本与升版事务内读到的当前有效版本不相等。
+ * 基准版本守卫在事务内核对：核对必须与写新版本同一事务，事务外的预读不算核对。
  */
     public static final class ExpectedBaseSupersededException extends RuntimeException {
         public ExpectedBaseSupersededException(String objectId, int expected, int actual) {

@@ -27,7 +27,7 @@ import static io.qdrant.client.PointIdFactory.id;
 
 /**
  * 到期清理与留存核验的执行体。平台第一个后台定时执行体：
- * 02 的状态推进特意做成惰性判定（有查询可以寄生），清理动作没有用户请求可寄生，必须
+ * 生成任务的状态推进特意做成惰性判定（有查询可以寄生），清理动作没有用户请求可寄生，必须
  * 主动执行，性质不同。间隔经热配置 datafrog.maintenance.sweep-interval-ms（默认六小时）。
  *
  * <p>启用前的行为约束：保留策略启用之前，本执行体不删除任何
@@ -212,7 +212,7 @@ public class RetentionSweeper {
             log.error("delete object tree failed (recorded as VIOLATION by check): object={} err={}",
                     row.id(), e.toString());
         }
- // 幂等再摘一次向量点：防删除时同步摘除（D5）失败后的残留
+ // 幂等再摘一次向量点：防删除时同步摘除失败后的残留
         try {
             semanticIndex.deleteByObjectId(row.id());
         } catch (Exception e) {
@@ -241,7 +241,7 @@ public class RetentionSweeper {
  /**
  * 向量点存在性核验（PURGE 记录用）：点 id 的派生与 QdrantSemanticIndexService 同一
  * 口径（UUID.nameUUIDFromBytes(对象 id)）。semanticindex 包的接口三件不含读取，这里
- * 经 QdrantClientProvider 只读查询，不改那个包（ 同一约束）。
+ * 经 QdrantClientProvider 只读查询，不改 semanticindex 包的接口。
  */
     private boolean pointExists(String objectId) throws Exception {
         QdrantClient client = qdrantClientProvider.get();

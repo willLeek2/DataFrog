@@ -30,10 +30,10 @@ import java.util.stream.Collectors;
  * 凑数继续翻向量库。
  *
  * 可见性以数据库登记卡为准，不用向量点载荷里的 owner/visibility 快照——载荷是写入
- * 时刻的快照，登记卡才是事实来源，两处可能漂移（ 裁定）。
+ * 时刻的快照，登记卡才是事实来源，两处可能漂移。
  *
  * score 原样透出（Qdrant 余弦距离，越大越相似），不设相似度截断——阈值多少合适没有
- * 数据支撑，验收期观察分布后再定（开放问题第二条）。
+ * 数据支撑，验收期观察分布后再定。
  */
 @RestController
 @RequestMapping(SessionAuthFilter.API_PREFIX)

@@ -22,13 +22,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 语义索引的重建入口。两段执行，全部在
- * semanticindex 包外侧组装，不改 SemanticIndexService 的三件接口（06 的约束）：
+ * semanticindex 包外侧组装，不改 SemanticIndexService 的三件接口：
  *
  * 第一段全量重写：扫描全部 ACTIVE 对象逐个调用 upsert——登记卡四要素对象行全有，
  * 幂等覆盖同一点；
  * 第二段孤儿对账：经 QdrantClientProvider 用 scroll 全量列举集合里的点，点的
  * object_id 对应对象不是 ACTIVE 的逐个 deleteByObjectId——覆盖删除时同步摘除上线前的
- * 历史残留与摘除失败的漏网（ 的对账补充）。
+ * 历史残留与摘除失败的漏网。
  *
  * 并发防护用进程内原子标志：重复触发应答 409 REBUILD_IN_PROGRESS；不加分布式锁
  * （单实例部署，方案如实写明）。

@@ -76,7 +76,7 @@ public interface DataObjectVersionMapper {
             """)
     DataObjectVersionRow getActive(@Param("objectId") String objectId);
 
- /** 某对象的全部版本行（ 清理执行体的版本级保留扫描用）。 */
+ /** 某对象的全部版本行，供清理执行体做版本级保留扫描。 */
     @Select("""
             SELECT object_id AS "objectId", version AS "version", version_note AS "versionNote",
                 prev_version AS "prevVersion", coverage_start AS "coverageStart",

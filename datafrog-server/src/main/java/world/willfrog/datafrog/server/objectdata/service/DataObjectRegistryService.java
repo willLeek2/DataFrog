@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 
@@ -32,11 +33,12 @@ import java.util.regex.Pattern;
  * 数据对象登记门面。
  *
  * 写入次序（登记/升版/追加）：挂靠校验→约定校验→CSV 写成同卷暂存（不以 `.parquet` 结尾）
- * →对象行 FOR UPDATE 短事务内按 part_count+1 原子改名并推进水位→失败时删暂存或已改名文件。
- * 暂存先行避免「有登记卡无数据」；序号在锁内分配，读方只认 `part-NNNNNN.parquet`。
+ * →对象行 FOR UPDATE 短事务内按 part_count+1 原子改名并推进水位。改名后若后续步骤失败，
+ * 仍持行锁删除刚提交的 part 或版本目录再抛出，库行随事务回滚；事务外只删除仍未改名的暂存。
+ * 暂存先行写出，读方只认 `part-NNNNNN.parquet`；序号在锁内分配。
  *
- * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权归 对外接口层），
- * v1 以 owner 字段（登记）或 system（追加/升版/删除）记台账，登录接入后替换为真实调用方。
+ * 台账 actor：本模块是 Dubbo 内部入口，身份与鉴权归对外接口层。
+ * 当前以 owner 字段（登记）或 system（追加/升版/删除）记台账，登录接入后替换为真实调用方。
  */
 @Service
 public class DataObjectRegistryService {
@@ -142,25 +144,26 @@ public class DataObjectRegistryService {
         String id = generateId();
         String contentPath = id + "/v1";
         ContentStorageService.PendingPart pending = contentStore.writePendingPart(cmd.csvContent());
-        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
                 objectMapper.insert(toRow(cmd, id, now));
                 objectMapper.lockById(id);
                 versionMapper.insert(id, 1, "", null, cmd.coverageStart(), contentPath, now);
-                committed[0] = contentStore.commitPart(contentPath, pending, 1);
-                String aggregate = contentStore.contentChecksum(contentPath);
-                versionMapper.advanceWatermark(id, 1, Jsons.jsonScalar(committed[0].sha256()), committed[0].rowCount(),
-                        cmd.coverageEnd(), aggregate, now);
-                catalogMapper.insert(id, CatalogAction.REGISTERED.name(), cmd.owner(),
-                        "登记 v1，1 个 part，" + committed[0].rowCount() + " 行", now);
+                ContentStorageService.StoredPart committedPart = contentStore.commitPart(contentPath, pending, 1);
+                try {
+                    String aggregate = contentStore.contentChecksum(contentPath);
+                    versionMapper.advanceWatermark(id, 1, Jsons.jsonScalar(committedPart.sha256()),
+                            committedPart.rowCount(), cmd.coverageEnd(), aggregate, now);
+                    catalogMapper.insert(id, CatalogAction.REGISTERED.name(), cmd.owner(),
+                            "登记 v1，1 个 part，" + committedPart.rowCount() + " 行", now);
+                } catch (RuntimeException e) {
+                    contentStore.deleteVersionDirQuietly(contentPath);
+                    throw e;
+                }
             });
         } catch (RuntimeException e) {
             contentStore.deletePendingQuietly(pending);
-            if (committed[0] != null) {
-                contentStore.deleteVersionDirQuietly(contentPath);
-            }
             throw e;
         }
  // 语义索引写入点 REGISTERED：元数据事务成功后才写向量
@@ -175,33 +178,39 @@ public class DataObjectRegistryService {
         contentStore.assertSameColumns(preview.contentPath(), csvContent);
         ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
         String pendingMaxDate = contentStore.maxDateInFile(pending.tempFile());
-        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
-        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
                 objectMapper.lockById(objectId);
                 DataObjectVersionRow active = requireActiveVersion(objectId);
-                int seq = active.partCount() + 1;
-                contentPathHolder[0] = active.contentPath();
-                committed[0] = contentStore.commitPart(active.contentPath(), pending, seq);
-                String aggregate = contentStore.contentChecksum(active.contentPath());
-                String newCoverageEnd = maxCoverageEnd(active.coverageEnd(), pendingMaxDate);
-                int updated = versionMapper.advanceWatermark(objectId, active.version(),
-                        Jsons.jsonScalar(committed[0].sha256()), active.rowCount() + committed[0].rowCount(),
-                        newCoverageEnd, aggregate, now);
-                if (updated != 1) {
-                    throw new ObjectStoreExceptions.NoActiveVersionException(objectId);
+                if (active.version() != preview.version()
+                        || !Objects.equals(active.contentPath(), preview.contentPath())) {
+                    throw new ObjectStoreExceptions.ExpectedBaseSupersededException(
+                            objectId, preview.version(), active.version());
                 }
-                catalogMapper.insert(objectId, CatalogAction.APPENDED.name(), "system",
-                        "追加 " + committed[0].rowCount() + " 行"
-                                + (note == null || note.isBlank() ? "" : "：" + note), now);
+                int seq = active.partCount() + 1;
+                ContentStorageService.StoredPart committedPart =
+                        contentStore.commitPart(active.contentPath(), pending, seq);
+                try {
+                    String aggregate = contentStore.contentChecksum(active.contentPath());
+                    String newCoverageEnd = maxCoverageEnd(active.coverageEnd(), pendingMaxDate);
+                    int updated = versionMapper.advanceWatermark(objectId, active.version(),
+                            Jsons.jsonScalar(committedPart.sha256()),
+                            active.rowCount() + committedPart.rowCount(),
+                            newCoverageEnd, aggregate, now);
+                    if (updated != 1) {
+                        throw new ObjectStoreExceptions.NoActiveVersionException(objectId);
+                    }
+                    catalogMapper.insert(objectId, CatalogAction.APPENDED.name(), "system",
+                            "追加 " + committedPart.rowCount() + " 行"
+                                    + (note == null || note.isBlank() ? "" : "：" + note), now);
+                } catch (RuntimeException e) {
+                    contentStore.deletePartQuietly(active.contentPath(), committedPart.fileName());
+                    throw e;
+                }
             });
         } catch (RuntimeException e) {
             contentStore.deletePendingQuietly(pending);
-            if (committed[0] != null && contentPathHolder[0] != null) {
-                contentStore.deletePartQuietly(contentPathHolder[0], committed[0].fileName());
-            }
             throw e;
         }
  // 追加不写语义索引：APPENDED 只动数据覆盖日期不动描述，
@@ -218,8 +227,6 @@ public class DataObjectRegistryService {
         validator.validateCoverage(coverageStart, coverageEnd);
         DataObjectRow object = requireVisible(objectId);
         ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
-        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
-        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
@@ -231,23 +238,24 @@ public class DataObjectRegistryService {
                     throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersion);
                 }
                 String contentPath = objectId + "/v" + newVersion;
-                contentPathHolder[0] = contentPath;
                 versionMapper.supersede(objectId, active.version());
                 versionMapper.insert(objectId, newVersion, versionNote, active.version(), coverageStart,
                         contentPath, now);
-                committed[0] = contentStore.commitPart(contentPath, pending, 1);
-                String aggregate = contentStore.contentChecksum(contentPath);
-                versionMapper.advanceWatermark(objectId, newVersion, Jsons.jsonScalar(committed[0].sha256()),
-                        committed[0].rowCount(), coverageEnd, aggregate, now);
-                objectMapper.updateCurrentVersion(objectId, newVersion, now);
-                catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
-                        "升版 v" + active.version() + "→v" + newVersion + "：" + versionNote, now);
+                ContentStorageService.StoredPart committedPart = contentStore.commitPart(contentPath, pending, 1);
+                try {
+                    String aggregate = contentStore.contentChecksum(contentPath);
+                    versionMapper.advanceWatermark(objectId, newVersion, Jsons.jsonScalar(committedPart.sha256()),
+                            committedPart.rowCount(), coverageEnd, aggregate, now);
+                    objectMapper.updateCurrentVersion(objectId, newVersion, now);
+                    catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
+                            "升版 v" + active.version() + "→v" + newVersion + "：" + versionNote, now);
+                } catch (RuntimeException e) {
+                    contentStore.deleteVersionDirQuietly(contentPath);
+                    throw e;
+                }
             });
         } catch (RuntimeException e) {
             contentStore.deletePendingQuietly(pending);
-            if (contentPathHolder[0] != null) {
-                contentStore.deleteVersionDirQuietly(contentPathHolder[0]);
-            }
             throw e;
         }
  // 语义索引写入点 MODIFIED：当前升版不改名字与描述，
@@ -258,14 +266,11 @@ public class DataObjectRegistryService {
     }
 
  /**
- * 修改任务的升版（ 基准版本守卫的事务内形态，bob 2026-10-27
- * 00c8998c 裁定）：基准版本核对在升版事务里做——事务内读当前有效版本，与任务落定的
- * 基准版本不相等就不写新版本（ExpectedBaseSupersededException）；不在事务外预读一遍
- * 就当核对过了。并发双登记由版本行主键 (object_id, version) 的唯一约束兜底：两个
- * 事务同基线同时升版，后提交者撞唯一冲突失败，不会出现第二笔升版。
+ * 修改任务升版：在升版事务内读取当前有效版本，与任务落定的基准版本核对。
+ * 两者不相等时抛出 ExpectedBaseSupersededException，不写新版本。
+ * 并发双登记由版本行主键 (object_id, version) 的唯一约束处理：两个事务同基线同时升版时，后提交者撞唯一冲突失败。
  *
- * 与 newVersion 的关系：01 契约的 CreateNewVersion 入口不动（03 与既有调用方照走
- * newVersion）；本方法只给 05 的修改任务登记段调用，差异仅是多了事务内的基准核对。
+ * 对外 CreateNewVersion 入口走 {@link #newVersion}；本方法供修改任务登记段调用，在 newVersion 之上增加事务内基准核对。
  */
     public CardView newVersionFromBase(String objectId, int expectedBaseVersion, String versionNote,
                                        String coverageStart, String coverageEnd, byte[] csvContent) {
@@ -280,8 +285,6 @@ public class DataObjectRegistryService {
                     objectId, expectedBaseVersion, preview.version());
         }
         ContentStorageService.PendingPart pending = contentStore.writePendingPart(csvContent);
-        ContentStorageService.StoredPart[] committed = new ContentStorageService.StoredPart[1];
-        String[] contentPathHolder = new String[1];
         long now = System.currentTimeMillis();
         try {
             tx.executeWithoutResult(status -> {
@@ -297,23 +300,24 @@ public class DataObjectRegistryService {
                     throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersionNo);
                 }
                 String contentPath = objectId + "/v" + newVersionNo;
-                contentPathHolder[0] = contentPath;
                 versionMapper.supersede(objectId, current.version());
                 versionMapper.insert(objectId, newVersionNo, versionNote, current.version(), coverageStart,
                         contentPath, now);
-                committed[0] = contentStore.commitPart(contentPath, pending, 1);
-                String aggregate = contentStore.contentChecksum(contentPath);
-                versionMapper.advanceWatermark(objectId, newVersionNo, Jsons.jsonScalar(committed[0].sha256()),
-                        committed[0].rowCount(), coverageEnd, aggregate, now);
-                objectMapper.updateCurrentVersion(objectId, newVersionNo, now);
-                catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
-                        "升版 v" + current.version() + "→v" + newVersionNo + "：" + versionNote, now);
+                ContentStorageService.StoredPart committedPart = contentStore.commitPart(contentPath, pending, 1);
+                try {
+                    String aggregate = contentStore.contentChecksum(contentPath);
+                    versionMapper.advanceWatermark(objectId, newVersionNo, Jsons.jsonScalar(committedPart.sha256()),
+                            committedPart.rowCount(), coverageEnd, aggregate, now);
+                    objectMapper.updateCurrentVersion(objectId, newVersionNo, now);
+                    catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
+                            "升版 v" + current.version() + "→v" + newVersionNo + "：" + versionNote, now);
+                } catch (RuntimeException e) {
+                    contentStore.deleteVersionDirQuietly(contentPath);
+                    throw e;
+                }
             });
         } catch (RuntimeException e) {
             contentStore.deletePendingQuietly(pending);
-            if (contentPathHolder[0] != null) {
-                contentStore.deleteVersionDirQuietly(contentPathHolder[0]);
-            }
             throw e;
         }
  // 语义索引写入点 MODIFIED（与 newVersion 同一挂点理由）
@@ -777,12 +781,15 @@ public class DataObjectRegistryService {
             throw new ObjectStoreExceptions.ObjectNotFoundException(objectId);
         }
         List<BackfillDayMapper.DayRow> days;
-        if (!backfillDayMapper.tableExists()) {
+        String genTask = object.genTask();
+        if (genTask == null || genTask.isBlank()) {
+            days = List.of();
+        } else if (!backfillDayMapper.tableExists()) {
             days = List.of();
         } else {
             String start = active.coverageStart() == null ? "" : active.coverageStart();
             String end = active.coverageEnd() == null ? "" : active.coverageEnd();
-            days = backfillDayMapper.listInCoverage(object.genTask(), start, end);
+            days = backfillDayMapper.listInCoverage(genTask, start, end);
         }
         String completeDate = "";
         boolean gap = false;

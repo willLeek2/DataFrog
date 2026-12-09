@@ -7,6 +7,7 @@ import com.google.protobuf.util.JsonFormat;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import world.willfrog.alphafrogmicro.agent.idl.AgentArtifactMessage;
@@ -22,6 +23,8 @@ import world.willfrog.datafrog.server.client.AgentRunClient;
 import world.willfrog.datafrog.server.client.AuthValidationClient;
 import world.willfrog.datafrog.server.client.CreditClient;
 import world.willfrog.datafrog.server.objectdata.domain.SemanticRef;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 
@@ -55,11 +58,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final Logger log = LoggerFactory.getLogger(GenerationTaskServiceImpl.class);
 
     // 受理参数写为常量（本期不接热配置；预留配置键 datafrog.task.*，接入热配置时平移）。
-    /** 附加费：按「每次生产除推理费用外额外加 3 到 5 美分」取上限，积分与美分换算比例待定。 */
-    static final int SURCHARGE_CREDITS = 5;
-    /** 推理费预估下限，用于受理时预扣；具体数值是开放项，待 frog 定积分口径后调整。 */
-    static final int INFERENCE_FLOOR_CREDITS = 20;
-    static final int PRECHARGE_CREDITS = INFERENCE_FLOOR_CREDITS + SURCHARGE_CREDITS;
+    static final int SURCHARGE_CREDITS = TaskCreditSupport.SURCHARGE_CREDITS;
+    static final int PRECHARGE_CREDITS = TaskCreditSupport.PRECHARGE_CREDITS;
     /** ACCEPTED 态任务的拉起宽限：超过此时长仍未写 run_id 视为创建途中进程死亡，惰性置失败终态并回补。 */
     static final long LAUNCH_GRACE_SECONDS = 120;
 
@@ -69,7 +69,6 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final String ERR_UNAUTHENTICATED = "UNAUTHENTICATED";
     private static final String ERR_INVALID_SPEC = "INVALID_SPEC";
     private static final String ERR_CREDIT_INSUFFICIENT = "CREDIT_INSUFFICIENT";
-    private static final String ERR_CREDIT_DEBIT_TIMEOUT = "CREDIT_DEBIT_TIMEOUT";
     private static final String ERR_IN_PROGRESS = "GENERATION_IN_PROGRESS";
     private static final String ERR_LAUNCH_FAILED = "GENERATION_LAUNCH_FAILED";
     private static final String ERR_RUN_FAILED = "GENERATION_RUN_FAILED";
@@ -86,13 +85,14 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final Pattern MS_HEADER = Pattern.compile(".*(时间戳|_ms|毫秒|timestamp).*", Pattern.CASE_INSENSITIVE);
     private static final Pattern DATE_HEADER = Pattern.compile(".*(日期|date|trade_date|交易日).*", Pattern.CASE_INSENSITIVE);
 
-    private final AuthValidationClient authValidationClient;
+    private final TaskCreditSupport taskCreditSupport;
     private final CreditClient creditClient;
     private final AgentRunClient agentRunClient;
     private final GenerationTaskMapper taskMapper;
     private final ProductionResultValidator productionResultValidator;
     private final GenerationProductStore generationProductStore;
     private final DataObjectRegistryService registryService;
+    private final DataObjectMapper dataObjectMapper;
 
     public GenerationTaskServiceImpl(AuthValidationClient authValidationClient,
                                      CreditClient creditClient,
@@ -101,13 +101,52 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                                      ProductionResultValidator productionResultValidator,
                                      GenerationProductStore generationProductStore,
                                      DataObjectRegistryService registryService) {
-        this.authValidationClient = authValidationClient;
+        this(new TaskCreditSupport(authValidationClient, creditClient, agentRunClient),
+                creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, null);
+    }
+
+    public GenerationTaskServiceImpl(AuthValidationClient authValidationClient,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService,
+                                     DataObjectMapper dataObjectMapper) {
+        this(new TaskCreditSupport(authValidationClient, creditClient, agentRunClient),
+                creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, dataObjectMapper);
+    }
+
+    public GenerationTaskServiceImpl(TaskCreditSupport taskCreditSupport,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService) {
+        this(taskCreditSupport, creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, null);
+    }
+
+    @Autowired
+    public GenerationTaskServiceImpl(TaskCreditSupport taskCreditSupport,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService,
+                                     DataObjectMapper dataObjectMapper) {
+        this.taskCreditSupport = taskCreditSupport;
         this.creditClient = creditClient;
         this.agentRunClient = agentRunClient;
         this.taskMapper = taskMapper;
         this.productionResultValidator = productionResultValidator;
         this.generationProductStore = generationProductStore;
         this.registryService = registryService;
+        this.dataObjectMapper = dataObjectMapper;
     }
 
     @Override
@@ -115,9 +154,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
         // 第一跳：登录态校验。createRun 服务端不校验调用方身份，防伪造责任在本服务这一侧。
         AuthValidationClient.AuthValidationResult auth;
         try {
-            auth = authValidationClient.validate(request.getSessionToken());
-        } catch (RuntimeException e) {
-            log.warn("auth validation did not respond: err={}", e.toString());
+            auth = taskCreditSupport.validateSession(request.getSessionToken());
+        } catch (TaskCreditSupport.AuthUnavailableException e) {
             return createError(ERR_AUTH_UNAVAILABLE, "auth validation did not respond");
         }
         if (!auth.isValid()) {
@@ -153,8 +191,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                     "spec_json.timeout_seconds must be an integer in [" + MIN_TIMEOUT_SECONDS + ", " + MAX_TIMEOUT_SECONDS + "]");
         }
 
-        // 可选 model 键（frog 2026-10-26：测试尽量用便宜模型）：透传为 createRun 的
-        // stage_config_json，按阶段覆盖服务端默认模型；只写模型名，endpoint 沿用服务端默认。
+        // 可选 model 键：透传为 createRun 的 stage_config_json，按阶段覆盖服务端默认模型；
+        // 只写模型名，endpoint 沿用服务端默认。规格可以填写费用较低的模型，供测试降低消耗。
         String stageConfigJson = null;
         if (spec.getFieldsMap().containsKey("model")) {
             String model = spec.getFieldsOrThrow("model").getStringValue();
@@ -213,7 +251,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 
         // 拉起受控运行；幂等键填任务编号，防止重试造成重复运行。
         try {
-            AgentRunMessage run = agentRunClient.createRun(userId, instruction, request.getSpecJson(), task.getId(), stageConfigJson);
+            AgentRunMessage run = taskCreditSupport.createRun(userId, instruction, request.getSpecJson(),
+                    task.getId(), stageConfigJson);
             taskMapper.updateRunning(task.getId(), GenerationTaskStateMachine.RUNNING, run.getId());
             return CreateGenerationTaskResponse.newBuilder()
                     .setTaskId(task.getId())
@@ -317,9 +356,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     public GetGenerationTaskResponse getGenerationTask(GetGenerationTaskRequest request) {
         AuthValidationClient.AuthValidationResult auth;
         try {
-            auth = authValidationClient.validate(request.getSessionToken());
-        } catch (RuntimeException e) {
-            log.warn("auth validation did not respond: err={}", e.toString());
+            auth = taskCreditSupport.validateSession(request.getSessionToken());
+        } catch (TaskCreditSupport.AuthUnavailableException e) {
             return getQueryError(ERR_INTERNAL, "auth validation did not respond");
         }
         if (!auth.isValid()) {
@@ -409,9 +447,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     }
 
     /**
-     * 先把任务标成终态且 credit_settled 保持 0，再调用结算。
-     * 结算返回 OK 后用 updateCreditSettled 写入实结金额；失败或调用无响应时不写该列。
-     * updateTerminal 带非终态守卫，并发惰性推进只有一个能写上；写不上的跳过结算，防止重复 settle。
+     * 先核对状态迁移，再把「标终态、结算、成功才写实结」交给支撑类。
      */
     private void finalizeTerminal(GenerationTaskEntity task, String status, String errorCode, String errorMessage,
                                   AgentRunStatusMessage runStatus, int settledCredits) {
@@ -424,52 +460,31 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
             log.warn("illegal transition skipped: task={} from={} to={}", task.getId(), task.getStatus(), status);
             return;
         }
-        task.setStatus(status);
-        if (runStatus != null) {
-            task.setRunId(runStatus.getId());
-        }
-        task.setIncomplete(incomplete);
-        task.setErrorCode(errorCode);
-        task.setErrorMessage(errorMessage);
-        task.setCreditSettled(0);
-        task.setFinishedAt(GenerationTaskStateMachine.nowUtc());
-        int updated = taskMapper.updateTerminal(task);
-        if (updated == 0) {
-            log.info("terminal update lost to concurrent finalization, settle skipped: task={} to={}", task.getId(), status);
-            return;
-        }
-        settleAndRecord(task, settledCredits);
+        int charged = task.getCreditCharged() == null ? 0 : task.getCreditCharged();
+        String runId = runStatus == null ? null : runStatus.getId();
+        taskCreditSupport.markTerminalThenSettle(new GenerationTerminalWriter(task),
+                task.getUserId(), task.getId(), charged, settledCredits,
+                status, runId, errorCode, errorMessage, incomplete);
     }
 
     /**
      * 预扣失败或无响应时把已插入的任务标成 FAILED，不拉起运行，也不调用结算。
      */
     private CreateGenerationTaskResponse debitOrMarkFailed(GenerationTaskEntity task, String userId) {
-        try {
-            CreditClient.CreditChangeResult debitResult =
-                    creditClient.debit(userId, PRECHARGE_CREDITS, task.getId());
-            if (debitResult != null && debitResult.isOk()) {
-                return null;
-            }
-            String code = mapDebitFailureCode(debitResult);
-            String message = debitResult == null ? "credit debit failed" : debitResult.getMessage();
-            failWithoutSettle(task, code, message);
-            return CreateGenerationTaskResponse.newBuilder()
-                    .setTaskId(task.getId())
-                    .setStatus(GenerationTaskStatus.FAILED)
-                    .setErrorCode(code)
-                    .setErrorMessage(message)
-                    .build();
-        } catch (RuntimeException e) {
-            log.warn("credit debit did not respond: task={} err={}", task.getId(), e.toString());
-            failWithoutSettle(task, ERR_CREDIT_DEBIT_TIMEOUT, "credit debit did not respond");
-            return CreateGenerationTaskResponse.newBuilder()
-                    .setTaskId(task.getId())
-                    .setStatus(GenerationTaskStatus.FAILED)
-                    .setErrorCode(ERR_CREDIT_DEBIT_TIMEOUT)
-                    .setErrorMessage("credit debit did not respond")
-                    .build();
+        CreditClient.CreditChangeResult debitResult =
+                taskCreditSupport.debit(userId, PRECHARGE_CREDITS, task.getId());
+        if (debitResult != null && debitResult.isOk()) {
+            return null;
         }
+        String code = TaskCreditSupport.mapDebitFailureCode(debitResult);
+        String message = debitResult == null ? "credit debit failed" : debitResult.getMessage();
+        failWithoutSettle(task, code, message);
+        return CreateGenerationTaskResponse.newBuilder()
+                .setTaskId(task.getId())
+                .setStatus(GenerationTaskStatus.FAILED)
+                .setErrorCode(code)
+                .setErrorMessage(message)
+                .build();
     }
 
     private void failWithoutSettle(GenerationTaskEntity task, String errorCode, String errorMessage) {
@@ -478,43 +493,38 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                     task.getId(), task.getStatus(), GenerationTaskStateMachine.FAILED);
             return;
         }
-        task.setStatus(GenerationTaskStateMachine.FAILED);
-        task.setIncomplete(false);
-        task.setErrorCode(errorCode);
-        task.setErrorMessage(errorMessage);
-        task.setCreditSettled(0);
-        task.setFinishedAt(GenerationTaskStateMachine.nowUtc());
-        taskMapper.updateTerminal(task);
+        taskCreditSupport.markFailedWithoutSettle(new GenerationTerminalWriter(task),
+                GenerationTaskStateMachine.FAILED, errorCode, errorMessage);
     }
 
-    private void settleAndRecord(GenerationTaskEntity task, int settledCredits) {
-        int charged = task.getCreditCharged() == null ? 0 : task.getCreditCharged();
-        try {
-            CreditClient.CreditChangeResult settleResult =
-                    creditClient.settle(task.getUserId(), charged, settledCredits, task.getId());
-            if (settleResult != null && settleResult.isOk()) {
-                taskMapper.updateCreditSettled(task.getId(), settledCredits);
-                task.setCreditSettled(settledCredits);
-                return;
+    /** 生成任务表的终态写入：字段落到 GenerationTaskMapper。 */
+    private final class GenerationTerminalWriter implements TaskCreditSupport.TerminalWriter {
+        private final GenerationTaskEntity task;
+
+        private GenerationTerminalWriter(GenerationTaskEntity task) {
+            this.task = task;
+        }
+
+        @Override
+        public int updateTerminal(String status, String runId, String errorCode, String errorMessage,
+                                  boolean incomplete) {
+            task.setStatus(status);
+            if (runId != null) {
+                task.setRunId(runId);
             }
-            log.warn("credit settle returned non-OK, credit_settled stays 0: task={} code={} message={}",
-                    task.getId(),
-                    settleResult == null ? "" : settleResult.getErrorCode(),
-                    settleResult == null ? "" : settleResult.getMessage());
-        } catch (RuntimeException e) {
-            log.warn("credit settle did not respond, credit_settled stays 0: task={} err={}",
-                    task.getId(), e.toString());
+            task.setIncomplete(incomplete);
+            task.setErrorCode(errorCode);
+            task.setErrorMessage(errorMessage);
+            task.setCreditSettled(0);
+            task.setFinishedAt(GenerationTaskStateMachine.nowUtc());
+            return taskMapper.updateTerminal(task);
         }
-    }
 
-    private static String mapDebitFailureCode(CreditClient.CreditChangeResult result) {
-        if (result == null || result.getErrorCode().isEmpty()) {
-            return ERR_INTERNAL;
+        @Override
+        public void updateCreditSettled(String taskId, int amount) {
+            taskMapper.updateCreditSettled(taskId, amount);
+            task.setCreditSettled(amount);
         }
-        if (CreditClient.CreditChangeResult.INSUFFICIENT_CREDITS.equals(result.getErrorCode())) {
-            return ERR_CREDIT_INSUFFICIENT;
-        }
-        return result.getErrorCode();
     }
 
     private boolean isRunTerminal(String runStatus) {
@@ -537,7 +547,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 
     /**
      * 管理员审核。APPROVE 把校验通过的产物登记为属主私有对象；REJECT 保持任务终态、不登记。
-     * 登录与管理员名单由 HTTP 层先做。
+     * 第一次 APPROVE 登记完成后，后续 APPROVE 或 REJECT 都返回已登记对象的编号，不再重复登记。
+     * 尚未登记时 REJECT 不写对象，之后仍可 APPROVE。登录与管理员名单由 HTTP 层先做。
      */
     public ReviewGenerationTaskResponse reviewGenerationTask(String taskId, String decision) {
         GenerationTaskEntity task = taskMapper.findById(taskId);
@@ -548,11 +559,16 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
             return reviewError(ERR_IN_PROGRESS, "generation task is not terminal: " + task.getStatus());
         }
         String normalized = decision == null ? "" : decision.trim().toUpperCase(Locale.ROOT);
+        if (!"APPROVE".equals(normalized) && !"REJECT".equals(normalized)) {
+            return reviewError(ERR_INVALID_SPEC, "decision must be APPROVE or REJECT");
+        }
+        List<DataObjectRow> registered = dataObjectMapper.listByGenTask(task.getId());
+        if (registered != null && !registered.isEmpty()) {
+            String objectId = registered.get(0).id() == null ? "" : registered.get(0).id();
+            return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), normalized, objectId, "", "");
+        }
         if ("REJECT".equals(normalized)) {
             return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), "REJECT", "", "", "");
-        }
-        if (!"APPROVE".equals(normalized)) {
-            return reviewError(ERR_INVALID_SPEC, "decision must be APPROVE or REJECT");
         }
         List<GenerationProductEntity> validated = generationProductStore.listValidated(task.getId());
         if (validated.isEmpty()) {
@@ -660,7 +676,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                 coverageScope,
                 frequency,
                 "agent",
-                "",
+                task.getId(),
                 specStringList(spec, "inputs"),
                 primaryKey,
                 blankToNull(specString(spec, "adjustment")),

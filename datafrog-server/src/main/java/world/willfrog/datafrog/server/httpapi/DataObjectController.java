@@ -60,20 +60,20 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 /**
- * 数据对象的 HTTP 入口：列表、详情、删除、导出、分片下载。进程内直调 01 的 bean（不经 Dubbo）。
+ * 数据对象的 HTTP 入口：列表、详情、删除、导出、分片下载。进程内直调对象存储服务（不经 Dubbo）。
  *
- * 应答原则：01 信封 ok=true 透出 proto 转 JSON 的业务字段，ok=false 按方案映射表落成
+ * 应答原则：信封 ok=true 透出 proto 转 JSON 的业务字段，ok=false 按方案映射表落成
  * problem+json。列表、详情、导出、下载走可读判定；删除与申请公开走属主可写。
  *
  * total 的取舍：proto 列表应答是有意设计的纯分页枚举（不带总数），HTTP 列表另经服务层
- * 旁路取过滤后计数（ 起 total 与 nextPageToken 都按过滤后口径）；
- * 卡片本身仍全部经 01 的信封与 proto 契约，不绕开。
+ * 旁路取过滤后计数；total 与 nextPageToken 都按过滤后计数。
+ * 卡片本身仍全部经对象存储的信封与 proto 契约。
  */
 @RestController
 @RequestMapping(SessionAuthFilter.API_PREFIX)
 public class DataObjectController {
 
- /** 分页口径单一来源是 01 的公开常量，缺省页大小与页大小上限不在两处维护。 */
+ /** 分页缺省页大小与页大小上限与 DataObjectServiceImpl 的公开常量共用同一来源。 */
     private static final int DEFAULT_LIMIT = DataObjectServiceImpl.DEFAULT_PAGE_SIZE;
     private static final int MAX_LIMIT = DataObjectServiceImpl.MAX_PAGE_SIZE;
 
@@ -109,7 +109,7 @@ public class DataObjectController {
 
  /**
  * GET /data-objects?limit=&offset=&filter_...=。
- * limit 缺省 20、上限 200（口径照抄 01 的 pageSizeOf：非正取缺省，超上限截断）；
+ * limit 缺省 20、上限 200（与 DataObjectServiceImpl 同一规则：非正取缺省，超上限截断）；
  * offset 是十进制起始位，缺省 0，非十进制或负数归 400。翻译成 proto 的 page_size /
  * page_token（offset 字符串，首页空串）。
  *
@@ -120,7 +120,7 @@ public class DataObjectController {
  * 服务端固定填当前登录用户。SQL 计入该用户自己的对象、visibility=public 的对象、
  * source_type=system 的对象；pending_public 只经属主分支计入。
  *
- * total 与 nextPageToken 都按过滤后计数（bob 必写句）：nextPageToken 直接透传
+ * total 与 nextPageToken 都按过滤后计数：nextPageToken 直接透传
  * proto 应答（rpc 层已按「offset+本页条数<过滤后总数」推进）；total 经旁路一次
  * 服务层过滤列表取 page.total（proto 应答是有意设计的纯分页枚举、不带总数，
  * 旁路 limit=1 只为拿计数；带断言过滤时计数经两段式现算，同样准确）。
@@ -158,7 +158,7 @@ public class DataObjectController {
                         ? world.willfrog.datafrog.idl.AssertionStatus.ASSERTION_STATUS_UNKNOWN
                         : world.willfrog.datafrog.idl.AssertionStatus.valueOf(
                                 "ASSERTION_STATUS_" + statusFilter.name()))
- // 服务端固定注入当前登录用户（D4：HTTP 列表只列自己的对象）
+ // 服务端固定注入当前登录用户，HTTP 列表只列该用户可见范围内的对象
                 .setFilterOwner(userId)
                 .build();
         ListDataObjectsResponse response = dataObjectService.listDataObjects(protoRequest);
@@ -228,7 +228,7 @@ public class DataObjectController {
  * export_dir（服务器内部路径不下发），每片改附本端点的下载路径。
  *
  * 导出触发限额：每用户每日次数与同对象冷却间隔（热配置起始值
- * 50 次 / 60 秒），超限 429 RATE_LIMITED（06 预留码由 05 产出）。限额判断放在可见性
+ * 50 次 / 60 秒），超限 429 RATE_LIMITED。限额判断放在可见性
  * 判定之后——不可见对象的请求连额度都不该消耗；触发即计数，导出随后成败都算一次。
  * 分片下载通道（downloadShard）的「文件不在就补一次导出」不另计触发（方案只把本
  * 端点定义为触发面）。

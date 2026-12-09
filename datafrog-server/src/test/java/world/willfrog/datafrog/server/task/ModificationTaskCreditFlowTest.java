@@ -46,8 +46,10 @@ class ModificationTaskCreditFlowTest {
         registryService = mock(DataObjectRegistryService.class);
         visibilityGuard = mock(VisibilityGuard.class);
         registrationService = mock(ModificationRegistrationService.class);
+        TaskCreditSupport taskCreditSupport =
+                new TaskCreditSupport(authValidationClient, creditClient, agentRunClient);
         service = new ModificationTaskServiceImpl(
-                authValidationClient, creditClient, agentRunClient, taskMapper,
+                taskCreditSupport, creditClient, agentRunClient, taskMapper,
                 registryService, visibilityGuard, registrationService);
         when(authValidationClient.validate(anyString()))
                 .thenReturn(AuthValidationClient.AuthValidationResult.valid("7"));

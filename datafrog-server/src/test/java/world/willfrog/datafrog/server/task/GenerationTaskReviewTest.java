@@ -15,6 +15,8 @@ import world.willfrog.datafrog.server.objectdata.domain.Frequency;
 import world.willfrog.datafrog.server.objectdata.domain.GenMethod;
 import world.willfrog.datafrog.server.objectdata.domain.SourceType;
 import world.willfrog.datafrog.server.objectdata.domain.Visibility;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 
 import java.nio.charset.StandardCharsets;
@@ -29,6 +31,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -51,6 +54,7 @@ class GenerationTaskReviewTest {
     private GenerationTaskMapper taskMapper;
     private GenerationProductStore productStore;
     private DataObjectRegistryService registryService;
+    private DataObjectMapper dataObjectMapper;
     private GenerationTaskServiceImpl service;
 
     @BeforeEach
@@ -61,9 +65,11 @@ class GenerationTaskReviewTest {
         taskMapper = mock(GenerationTaskMapper.class);
         productStore = mock(GenerationProductStore.class);
         registryService = mock(DataObjectRegistryService.class);
+        dataObjectMapper = mock(DataObjectMapper.class);
         service = new GenerationTaskServiceImpl(
                 authValidationClient, creditClient, agentRunClient, taskMapper,
-                new ProductionResultValidator(), productStore, registryService);
+                new ProductionResultValidator(), productStore, registryService, dataObjectMapper);
+        when(dataObjectMapper.listByGenTask(anyString())).thenReturn(List.of());
         when(authValidationClient.validate(anyString()))
                 .thenReturn(AuthValidationClient.AuthValidationResult.valid("7"));
         when(taskMapper.updateTerminal(any())).thenReturn(1);
@@ -142,10 +148,89 @@ class GenerationTaskReviewTest {
         assertEquals("7", cmd.getValue().owner());
         assertEquals("private", cmd.getValue().visibility());
         assertEquals("agent", cmd.getValue().genMethod());
-        assertEquals("", cmd.getValue().genTask());
+        assertEquals("task-ok", cmd.getValue().genTask());
         assertEquals("daily bars", cmd.getValue().description());
         assertEquals("2020-01-02", cmd.getValue().coverageStart());
         assertEquals("2020-01-02", cmd.getValue().coverageEnd());
+    }
+
+    @Test
+    void secondApproveReturnsSameObjectIdWithoutRegisteringAgain() {
+        GenerationTaskEntity succeeded = terminalTask("task-ok", GenerationTaskStateMachine.SUCCEEDED, false);
+        when(taskMapper.findById("task-ok")).thenReturn(succeeded);
+        GenerationProductEntity row = new GenerationProductEntity();
+        row.setTaskId("task-ok");
+        row.setShardId("1");
+        row.setValidated(true);
+        when(productStore.listValidated("task-ok")).thenReturn(List.of(row));
+        when(productStore.concatValidatedCsv("task-ok")).thenReturn(VALID_CSV);
+        when(registryService.register(any())).thenReturn(card("ds_ok"));
+        when(dataObjectMapper.listByGenTask("task-ok"))
+                .thenReturn(List.of())
+                .thenReturn(List.of(objectRow("ds_ok")));
+
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse first =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse second =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+
+        assertEquals("ds_ok", first.objectId());
+        assertEquals("ds_ok", second.objectId());
+        assertEquals("APPROVE", second.decision());
+        assertTrue(second.errorCode().isEmpty());
+        verify(registryService, times(1)).register(any());
+    }
+
+    @Test
+    void approveThenRejectReturnsSameRegisteredObjectId() {
+        GenerationTaskEntity succeeded = terminalTask("task-ok", GenerationTaskStateMachine.SUCCEEDED, false);
+        when(taskMapper.findById("task-ok")).thenReturn(succeeded);
+        GenerationProductEntity row = new GenerationProductEntity();
+        row.setTaskId("task-ok");
+        row.setShardId("1");
+        row.setValidated(true);
+        when(productStore.listValidated("task-ok")).thenReturn(List.of(row));
+        when(productStore.concatValidatedCsv("task-ok")).thenReturn(VALID_CSV);
+        when(registryService.register(any())).thenReturn(card("ds_ok"));
+        when(dataObjectMapper.listByGenTask("task-ok"))
+                .thenReturn(List.of())
+                .thenReturn(List.of(objectRow("ds_ok")));
+
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse approve =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse reject =
+                service.reviewGenerationTask("task-ok", "REJECT");
+
+        assertEquals("ds_ok", approve.objectId());
+        assertEquals("ds_ok", reject.objectId());
+        assertEquals("REJECT", reject.decision());
+        assertTrue(reject.errorCode().isEmpty());
+        verify(registryService, times(1)).register(any());
+    }
+
+    @Test
+    void rejectThenApproveStillRegistersOnce() {
+        GenerationTaskEntity succeeded = terminalTask("task-ok", GenerationTaskStateMachine.SUCCEEDED, false);
+        when(taskMapper.findById("task-ok")).thenReturn(succeeded);
+        GenerationProductEntity row = new GenerationProductEntity();
+        row.setTaskId("task-ok");
+        row.setShardId("1");
+        row.setValidated(true);
+        when(productStore.listValidated("task-ok")).thenReturn(List.of(row));
+        when(productStore.concatValidatedCsv("task-ok")).thenReturn(VALID_CSV);
+        when(registryService.register(any())).thenReturn(card("ds_ok"));
+        when(dataObjectMapper.listByGenTask("task-ok")).thenReturn(List.of());
+
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse reject =
+                service.reviewGenerationTask("task-ok", "REJECT");
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse approve =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+
+        assertTrue(reject.objectId().isEmpty());
+        assertEquals("REJECT", reject.decision());
+        assertEquals("ds_ok", approve.objectId());
+        assertEquals("APPROVE", approve.decision());
+        verify(registryService, times(1)).register(any());
     }
 
     @Test
@@ -185,6 +270,14 @@ class GenerationTaskReviewTest {
             task.setFinishedAt(OffsetDateTime.now(ZoneOffset.UTC));
         }
         return task;
+    }
+
+    private static DataObjectRow objectRow(String objectId) {
+        return new DataObjectRow(
+                objectId, "obj-a", "daily bars", "user", "7", "private",
+                "[]", "cn-equity", "daily", "agent", "task-ok",
+                "[]", "[\"trade_date\"]", "[]", null, null, 1, "csv", "none", "ACTIVE",
+                0L, 0L, null, null, null);
     }
 
     private static DataObjectRegistryService.CardView card(String objectId) {

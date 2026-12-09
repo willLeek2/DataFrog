@@ -1,0 +1,383 @@
+package world.willfrog.datafrog.server.objectdata.service;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionException;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import world.willfrog.datafrog.server.maintenance.SemanticIndexFailureCounter;
+import world.willfrog.datafrog.server.objectdata.repo.BackfillDayMapper;
+import world.willfrog.datafrog.server.objectdata.repo.CatalogRecordMapper;
+import world.willfrog.datafrog.server.objectdata.repo.CatalogRecordRow;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectVersionMapper;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectVersionRow;
+import world.willfrog.datafrog.server.semanticindex.SemanticIndexService;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.ReentrantLock;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+
+class DataObjectRegistryAppendTest {
+
+    private static final String OBJECT_ID = "ds_append01";
+    private static final byte[] SEED_CSV =
+            "trade_date,value\n2024-01-01,1\n".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] APPEND_ONE_ROW =
+            "trade_date,value\n2024-01-02,2\n".getBytes(StandardCharsets.UTF_8);
+    private static final byte[] APPEND_TWO_ROWS =
+            "trade_date,value\n2024-01-03,3\n2024-01-04,4\n".getBytes(StandardCharsets.UTF_8);
+
+    @TempDir
+    Path tempDir;
+
+    private ContentStorageService store;
+    private FakeObjectMapper objectMapper;
+    private FakeVersionMapper versionMapper;
+    private DataObjectRegistryService registry;
+
+    @BeforeEach
+    void setUp() {
+        store = new ContentStorageService(tempDir.toString(), false);
+        store.verifyDataRootVolume();
+        ReentrantLock forUpdate = new ReentrantLock();
+        objectMapper = new FakeObjectMapper(forUpdate, objectRow(""));
+        versionMapper = new FakeVersionMapper();
+        registry = new DataObjectRegistryService(
+                objectMapper,
+                versionMapper,
+                new FakeCatalogMapper(),
+                new QuietBackfillDayMapper(),
+                mock(SemanticDefinitionService.class),
+                store,
+                mock(ConventionValidator.class),
+                mock(SemanticIndexService.class),
+                new SemanticIndexFailureCounter(),
+                new ForUpdateTransactionManager(forUpdate));
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (store != null) {
+            store.closeRootConnection();
+        }
+    }
+
+    @Test
+    void parallelAppendWritesDistinctPartsAndSumsRowCount() throws Exception {
+        ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(activeVersion(1, OBJECT_ID + "/v1", 1, seed.rowCount()));
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        try {
+            Future<DataObjectRegistryService.CardView> first = pool.submit(() -> {
+                start.await();
+                return registry.append(OBJECT_ID, APPEND_ONE_ROW, "one");
+            });
+            Future<DataObjectRegistryService.CardView> second = pool.submit(() -> {
+                start.await();
+                return registry.append(OBJECT_ID, APPEND_TWO_ROWS, "two");
+            });
+            start.countDown();
+            first.get(60, TimeUnit.SECONDS);
+            second.get(60, TimeUnit.SECONDS);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        List<String> parts = store.listPartFileNames(OBJECT_ID + "/v1");
+        assertEquals(List.of("part-000001.parquet", "part-000002.parquet", "part-000003.parquet"), parts);
+        DataObjectRegistryService.CardView card = registry.get(OBJECT_ID);
+        assertEquals(seed.rowCount() + 1 + 2, card.rowCount());
+    }
+
+    @Test
+    void appendThrowsWhenActiveVersionChangesBetweenPreviewAndLock() {
+        ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(activeVersion(1, OBJECT_ID + "/v1", 1, seed.rowCount()));
+        versionMapper.setLockedOverride(activeVersion(2, OBJECT_ID + "/v2", 1, seed.rowCount()));
+
+        assertThrows(ObjectStoreExceptions.ExpectedBaseSupersededException.class,
+                () -> registry.append(OBJECT_ID, APPEND_ONE_ROW, "stale"));
+        assertEquals(List.of("part-000001.parquet"), store.listPartFileNames(OBJECT_ID + "/v1"));
+        assertEquals(List.of(), store.listPartFileNames(OBJECT_ID + "/v2"));
+    }
+
+    private static DataObjectRow objectRow(String genTask) {
+        return new DataObjectRow(
+                OBJECT_ID, "append-object", "parallel append fixture", "user", "owner-1", "private",
+                "[]", "cn-equity", "daily", "fetch", genTask, "[]", "[\"trade_date\"]", "[]",
+                null, null, 1, "csv", "none", "ACTIVE", 1L, 1L, null, null, null);
+    }
+
+    private static DataObjectVersionRow activeVersion(int version, String contentPath, int partCount, long rowCount) {
+        return new DataObjectVersionRow(
+                OBJECT_ID, version, "", null, "2024-01-01", contentPath, partCount, "[]",
+                rowCount, "2024-01-01", "checksum", null, null, "ACTIVE", 1L, 1L, null);
+    }
+
+    /**
+     * 用 ReentrantLock 模拟 PostgreSQL 对象行 FOR UPDATE：lockById 加锁，事务提交或回滚时解锁。
+     */
+    private static final class ForUpdateTransactionManager implements PlatformTransactionManager {
+        private final ReentrantLock forUpdate;
+
+        private ForUpdateTransactionManager(ReentrantLock forUpdate) {
+            this.forUpdate = forUpdate;
+        }
+
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) throws TransactionException {
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) throws TransactionException {
+            release();
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) throws TransactionException {
+            release();
+        }
+
+        private void release() {
+            if (forUpdate.isHeldByCurrentThread()) {
+                forUpdate.unlock();
+            }
+        }
+    }
+
+    private static final class FakeObjectMapper implements DataObjectMapper {
+        private final ReentrantLock forUpdate;
+        private final DataObjectRow row;
+
+        private FakeObjectMapper(ReentrantLock forUpdate, DataObjectRow row) {
+            this.forUpdate = forUpdate;
+            this.row = row;
+        }
+
+        @Override
+        public DataObjectRow getById(String id) {
+            return row.id().equals(id) ? row : null;
+        }
+
+        @Override
+        public DataObjectRow lockById(String id) {
+            forUpdate.lock();
+            return getById(id);
+        }
+
+        @Override
+        public int insert(DataObjectRow o) {
+            throw unused();
+        }
+
+        @Override
+        public int markDeleted(String id, long now) {
+            throw unused();
+        }
+
+        @Override
+        public int updateCurrentVersion(String id, int version, long now) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> listActive(int limit, int offset) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> listAllActive(int limit, int offset) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> listFiltered(ListFilters f, Integer limit, int offset) {
+            throw unused();
+        }
+
+        @Override
+        public long countFiltered(ListFilters f) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> listDeleted(int limit, int offset) {
+            throw unused();
+        }
+
+        @Override
+        public long countActive() {
+            throw unused();
+        }
+
+        @Override
+        public long countAllActive() {
+            throw unused();
+        }
+
+        @Override
+        public int updateVisibility(String id, String visibility, long now) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> getByIds(List<String> ids) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectRow> listByGenTask(String genTask) {
+            throw unused();
+        }
+
+        @Override
+        public boolean tableExists() {
+            throw unused();
+        }
+    }
+
+    private static final class FakeVersionMapper implements DataObjectVersionMapper {
+        private DataObjectVersionRow active;
+        private DataObjectVersionRow lockedOverride;
+        private int getActiveCount;
+
+        synchronized void setActive(DataObjectVersionRow row) {
+            this.active = row;
+        }
+
+        synchronized void setLockedOverride(DataObjectVersionRow row) {
+            this.lockedOverride = row;
+        }
+
+        @Override
+        public synchronized DataObjectVersionRow getActive(String objectId) {
+            int n = getActiveCount++;
+            if (lockedOverride != null && n >= 1) {
+                return matches(lockedOverride, objectId) ? lockedOverride : null;
+            }
+            return matches(active, objectId) ? active : null;
+        }
+
+        @Override
+        public synchronized int advanceWatermark(String objectId, int version, String newPartChecksum,
+                                                long rowCount, String coverageEnd, String contentChecksum,
+                                                long now) {
+            if (!matches(active, objectId) || active.version() != version || !"ACTIVE".equals(active.status())) {
+                return 0;
+            }
+            active = new DataObjectVersionRow(
+                    active.objectId(), active.version(), active.versionNote(), active.prevVersion(),
+                    active.coverageStart(), active.contentPath(), active.partCount() + 1,
+                    newPartChecksum, rowCount, coverageEnd, contentChecksum,
+                    active.continuousCompleteDate(), active.hasGapAfterWatermark(),
+                    active.status(), active.createdAt(), now, active.contentPurgedAt());
+            return 1;
+        }
+
+        @Override
+        public synchronized int updateContinuousComplete(String objectId, int version,
+                                                         String continuousCompleteDate,
+                                                         boolean hasGapAfterWatermark) {
+            if (!matches(active, objectId) || active.version() != version) {
+                return 0;
+            }
+            active = new DataObjectVersionRow(
+                    active.objectId(), active.version(), active.versionNote(), active.prevVersion(),
+                    active.coverageStart(), active.contentPath(), active.partCount(),
+                    active.partChecksumsJson(), active.rowCount(), active.coverageEnd(),
+                    active.contentChecksum(), continuousCompleteDate, hasGapAfterWatermark,
+                    active.status(), active.createdAt(), active.watermarkUpdatedAt(),
+                    active.contentPurgedAt());
+            return 1;
+        }
+
+        @Override
+        public DataObjectVersionRow get(String objectId, int version) {
+            throw unused();
+        }
+
+        @Override
+        public int insert(String objectId, int version, String versionNote, Integer prevVersion,
+                          String coverageStart, String contentPath, long now) {
+            throw unused();
+        }
+
+        @Override
+        public List<DataObjectVersionRow> listByObject(String objectId) {
+            throw unused();
+        }
+
+        @Override
+        public int supersede(String objectId, int version) {
+            throw unused();
+        }
+
+        @Override
+        public int markContentPurged(String objectId, int version, long now) {
+            throw unused();
+        }
+
+        @Override
+        public boolean tableExists() {
+            throw unused();
+        }
+
+        @Override
+        public boolean catalogTableExists() {
+            throw unused();
+        }
+
+        private static boolean matches(DataObjectVersionRow row, String objectId) {
+            return row != null && row.objectId().equals(objectId);
+        }
+    }
+
+    private static final class FakeCatalogMapper implements CatalogRecordMapper {
+        @Override
+        public int insert(String objectId, String action, String actor, String summary, long createdAt) {
+            return 1;
+        }
+
+        @Override
+        public List<CatalogRecordRow> listByObject(String objectId, int limit) {
+            throw unused();
+        }
+    }
+
+    private static final class QuietBackfillDayMapper implements BackfillDayMapper {
+        @Override
+        public boolean tableExists() {
+            return false;
+        }
+
+        @Override
+        public List<DayRow> listInCoverage(String generationTaskId, String coverageStart, String coverageEnd) {
+            throw new AssertionError("append fixture must not query backfill days");
+        }
+    }
+
+    private static UnsupportedOperationException unused() {
+        return new UnsupportedOperationException("not used in this test");
+    }
+}

@@ -20,8 +20,7 @@ public interface BackfillDayMapper {
             SELECT trade_date AS "tradeDate", status AS "status"
             FROM datafrog_backfill_day
             WHERE trade_date >= #{coverageStart} AND trade_date <= #{coverageEnd}
-              AND (#{generationTaskId} IS NULL OR #{generationTaskId} = ''
-                   OR generation_task_id = #{generationTaskId})
+              AND generation_task_id = #{generationTaskId}
             ORDER BY trade_date
             """)
     List<DayRow> listInCoverage(@Param("generationTaskId") String generationTaskId,

@@ -219,8 +219,7 @@ public class ContentStorageService {
 
  /**
  * 物理清理：删除对象在数据根下的整个目录（全部版本内容与历次导出物）。
- * 保留策略未启用（保留策略未启用）前清理执行体不会走到这里；失败静默——调用方（清理
- * 执行体）随后用存在性核验把没删干净的记成 VIOLATION，不靠异常传递结果。
+ * 保留策略未启用时本方法不会被调用，删除失败时静默返回，调用方随后用存在性核验把残留记成违约。
  */
     public void deleteObjectTreeQuietly(String objectId) {
         Path objectDir = Path.of(dataRoot, objectId);
@@ -348,9 +347,8 @@ public class ContentStorageService {
     }
 
  /**
- * 把按文件名升序给定的 parquet part 字节逐个解成表（ 条件筛选执行段；
- * 的读取方式）。入库 part 是 parquet 不是 CSV 文本，执行段
- * 求值前必须经这里解表，不能按文本猜。
+ * 把按文件名升序给定的 parquet part 字节逐个解成表。
+ * 入库 part 是 parquet 不是 CSV 文本，条件筛选求值前必须经这里解表，不能按文本猜。
  *
  * 与写入时同一套 DuckDB：字节先落临时文件，read_parquet 读回；值经 getString 全部
  * 字符串化（DECIMAL/DATE 等类型按 JDBC 展示形态，调用方按字符串口径求值）；列名即
@@ -508,7 +506,8 @@ public class ContentStorageService {
 
     /**
      * 参数化 DuckDB 查询。比较使用 isfinite(TRY_CAST(...))，排除 NaN。
-     * 日期兼容 YYYY-MM-DD、YYYYMMDD、13 位毫秒。文本条件保留「等于」。
+     * 日期兼容 YYYY-MM-DD、YYYYMMDD、13 位毫秒。指定日期列时，无法解析成日期的行不进入筛选结果。
+     * 文本条件保留「等于」。
      */
     public ConditionEval evaluateCondition(String contentPath, String symbolColumn, String symbol,
                                            String valueColumn, String operator, String expected,
@@ -526,7 +525,7 @@ public class ContentStorageService {
             String scopedWhere = symbolIdent + " = ?";
             List<String> scopedArgs = new ArrayList<>();
             scopedArgs.add(symbol);
-            if (dateSql != null && ((from != null && !from.isBlank()) || (to != null && !to.isBlank()))) {
+            if (dateSql != null) {
                 scopedWhere += " AND " + dateSql + " IS NOT NULL";
                 if (from != null && !from.isBlank()) {
                     scopedWhere += " AND " + dateSql + " >= TRY_CAST(? AS DATE)";
@@ -648,7 +647,6 @@ public class ContentStorageService {
             DuckDBConnection duck = opened.unwrap(DuckDBConnection.class);
             try (Statement st = duck.createStatement()) {
                 st.execute("SET memory_limit='" + DUCKDB_MEMORY_LIMIT + "'");
-                st.execute("SET enable_external_access=true");
             }
             rootConnection = duck;
         } catch (SQLException e) {
@@ -663,6 +661,10 @@ public class ContentStorageService {
         return rootConnection.duplicate();
     }
 
+    Connection openDerivedConnectionForTest() throws SQLException {
+        return duckdb();
+    }
+
     private static String normalizedDateSql(String dateIdent) {
         String text = "trim(CAST(" + dateIdent + " AS VARCHAR))";
         return "COALESCE("
@@ -674,12 +676,14 @@ public class ContentStorageService {
     }
 
     private static String compareSql(String valueIdent, String operator) {
+        String colFinite = "COALESCE(isfinite(TRY_CAST(" + valueIdent + " AS DOUBLE)), FALSE)";
+        String expectedFinite = "COALESCE(isfinite(TRY_CAST(? AS DOUBLE)), FALSE)";
         String numeric = "isfinite(TRY_CAST(" + valueIdent + " AS DOUBLE)) AND isfinite(TRY_CAST(? AS DOUBLE))";
         String left = "TRY_CAST(" + valueIdent + " AS DOUBLE)";
         String right = "TRY_CAST(? AS DOUBLE)";
         return switch (operator) {
-            case "等于" -> "(" + numeric + " AND " + left + " = " + right
-                    + ") OR (NOT (" + numeric + ") AND trim(CAST(" + valueIdent + " AS VARCHAR)) = trim(?))";
+            case "等于" -> "(" + colFinite + " AND " + expectedFinite + " AND " + left + " = " + right
+                    + ") OR (NOT (" + colFinite + ") AND trim(CAST(" + valueIdent + " AS VARCHAR)) = trim(?))";
             case "大于" -> numeric + " AND " + left + " > " + right;
             case "大于等于" -> numeric + " AND " + left + " >= " + right;
             case "小于" -> numeric + " AND " + left + " < " + right;
@@ -689,7 +693,7 @@ public class ContentStorageService {
     }
 
     private static void bindCompareArgs(List<String> args, String operator, String expected) {
-        int copies = "等于".equals(operator) ? 4 : 2;
+        int copies = "等于".equals(operator) ? 3 : 2;
         for (int i = 0; i < copies; i++) {
             args.add(expected);
         }

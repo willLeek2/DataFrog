@@ -10,16 +10,16 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 
 /**
- * 导出触发限额（ 差量一）：每用户每日导出触发次数上限与同一对象
+ * 导出触发限额：每用户每日导出触发次数上限与同一对象
  * 重复导出的最小间隔，两值热配置可调（datafrog.export.daily-limit-per-user 默认 50、
- * datafrog.export.reexport-cooldown-seconds 默认 60）。两个默认值是热配置起始值
- * ，不写进规范篇当永久口径。
+ * datafrog.export.reexport-cooldown-seconds 默认 60）。两个默认值是热配置起始值，
+ * 可通过热配置调整。
  *
  * 判定与计数都基于 datafrog_export_rate_ledger 流水表：触发前查表判断，通过即记一行
  * ——导出随后成败都算一次触发，防滥用的语义如此。限额拒绝抛
- * {@link ExportRateLimitedException}，HTTP 适配层映射 429 RATE_LIMITED（06 预留码由 05 产出）。
+ * {@link ExportRateLimitedException}，HTTP 适配层映射 429 RATE_LIMITED。
  *
- * 「每日」的口径：按东八区自然日计（平台使用者与交易日历都在东八区），不引入新配置键。
+ * 「每日」按东八区自然日计（平台使用者与交易日历都在东八区），不引入新配置键。
  */
 @Component
 public class ExportRateLimiter {
