@@ -66,9 +66,9 @@ import java.util.Locale;
 @Service
 public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObjectServiceImplBase {
 
-    /** 缺省页大小（httpapi 引用的单一来源）。 */
+ /** 缺省页大小（httpapi 引用的单一来源）。 */
     public static final int DEFAULT_PAGE_SIZE = 20;
-    /** 页大小上限（httpapi 引用的单一来源）。 */
+ /** 页大小上限（httpapi 引用的单一来源）。 */
     public static final int MAX_PAGE_SIZE = 200;
 
     private final DataObjectRegistryService registry;
@@ -174,8 +174,8 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         try {
             int offset = offsetOf(request.getPageToken());
             int size = pageSizeOf(request.getPageSize());
-            // 过滤组全留空=01 纯分页行为（直查 listActive）；有任一条件走过滤面。
-            // 断言状态过滤在 service 层现算（结论不落库），token 仍是偏移量、不编码过滤条件。
+ // 过滤组全留空=01 纯分页行为（直查 listActive）；有任一条件走过滤面。
+ // 断言状态过滤在 service 层现算（结论不落库），token 仍是偏移量、不编码过滤条件。
             DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
                     request.getFilterSemanticName(),
                     request.getFilterFieldName(),
@@ -274,7 +274,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // freshness 查询（三种情形的 note 文案见 service 注释）。
+ // freshness 查询（三种情形的 note 文案见 service 注释）。
     @Override
     public GetDataObjectFreshnessResponse getDataObjectFreshness(GetDataObjectFreshnessRequest request) {
         try {
@@ -292,7 +292,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 可用性断言逐条现算详单（结果不落库）。
+ // 可用性断言逐条现算详单（结果不落库）。
     @Override
     public GetAvailabilityAssertionsResponse getAvailabilityAssertions(GetAvailabilityAssertionsRequest request) {
         try {
@@ -309,7 +309,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
+ // 按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
     @Override
     public ReadObjectDataResponse readObjectData(ReadObjectDataRequest request) {
         try {
@@ -327,13 +327,13 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // ---- 枚举与信封换算 ----
+ // ---- 枚举与信封换算 ----
 
     private static ResultInfo ok() {
         return ResultInfo.newBuilder().setOk(true).setCode(ErrorCode.OK).build();
     }
 
-    /** proto int32 无 null 形态：0 表示未设置（映射回 null），非 0 原样透传（负数会被服务层拒绝）。 */
+ /** proto int32 无 null 形态：0 表示未设置（映射回 null），非 0 原样透传（负数会被服务层拒绝）。 */
     private static Integer intZeroToNull(int value) {
         return value == 0 ? null : value;
     }
@@ -391,7 +391,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
                 .setCoverageEnd(view.coverageEnd() == null ? "" : view.coverageEnd())
                 .setContentChecksum(view.contentChecksum() == null ? "" : view.contentChecksum())
                 .setAssertionStatus(statusValue(view.assertionStatus()))
-                // 保留策略两键（014-data-05 方案 D6）：proto int32 无 null 形态，0 = 未设置。
+ // 保留策略两键：proto int32 无 null 形态，0 = 未设置。
                 .setRetentionDays(o.retentionDays() == null ? 0 : o.retentionDays())
                 .setVersionKeepLast(o.versionKeepLast() == null ? 0 : o.versionKeepLast());
         for (var ref : o.semanticRefs()) {
@@ -406,7 +406,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return b.build();
     }
 
-    /** 断言详单：spec 原样带回（登记什么回什么，未识别的类型也原样展示），actual 给实际值对照。 */
+ /** 断言详单：spec 原样带回（登记什么回什么，未识别的类型也原样展示），actual 给实际值对照。 */
     private static AssertionDetail toAssertionDetail(DataObjectRegistryService.AssertionOutcome outcome) {
         world.willfrog.datafrog.server.objectdata.domain.AssertionSpec spec = outcome.spec();
         AssertionDetail.Builder b = AssertionDetail.newBuilder()
@@ -421,14 +421,14 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return b.build();
     }
 
-    /** 断言状态：proto → 领域同名换算；过滤参数的 *_UNKNOWN 表示不加该条件，统一映射为 null。 */
+ /** 断言状态：proto → 领域同名换算；过滤参数的 *_UNKNOWN 表示不加该条件，统一映射为 null。 */
     private static world.willfrog.datafrog.server.objectdata.domain.AssertionStatus statusFilterOf(AssertionStatus v) {
         return v == AssertionStatus.ASSERTION_STATUS_UNKNOWN
                 ? null
                 : world.willfrog.datafrog.server.objectdata.domain.AssertionStatus.valueOf(v.name());
     }
 
-    /** 断言状态：领域 → proto 同名换算（应答侧始终有值，*_UNKNOWN 不会出现）。 */
+ /** 断言状态：领域 → proto 同名换算（应答侧始终有值，*_UNKNOWN 不会出现）。 */
     private static AssertionStatus statusValue(world.willfrog.datafrog.server.objectdata.domain.AssertionStatus v) {
         return v == null ? AssertionStatus.ASSERTION_STATUS_UNKNOWN : AssertionStatus.valueOf(v.name());
     }
@@ -448,8 +448,8 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
                 .build();
     }
 
-    // source_type 同为库侧非空列（与 visibility/frequency/gen_method 同一类，
-    // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不变）。
+ // source_type 同为库侧非空列（与 visibility/frequency/gen_method 同一类，
+ // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不变）。
     private static String srcValue(SourceType v) {
         if (v == SourceType.SOURCE_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
@@ -458,10 +458,10 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return v.name().toLowerCase(Locale.ROOT);
     }
 
-    // 枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL：
-    // 未声明（proto3 默认 UNKNOWN）会映射成 null 进入 INSERT 并以底层 SQL 错误暴露，
-    // 调用方拿不到可读错误码，也不知道缺了哪个声明，所以按 fail-closed 处理：未声明按约定违例拒绝，
-    // 错误信息点名缺的字段与词表。
+ // 枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL：
+ // 未声明（proto3 默认 UNKNOWN）会映射成 null 进入 INSERT 并以底层 SQL 错误暴露，
+ // 调用方拿不到可读错误码，也不知道缺了哪个声明，所以按 fail-closed 处理：未声明按约定违例拒绝，
+ // 错误信息点名缺的字段与词表。
     private static String visValue(Visibility v) {
         if (v == Visibility.VISIBILITY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
@@ -490,7 +490,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return v == Adjustment.ADJUSTMENT_UNKNOWN ? null : v.name().toLowerCase(Locale.ROOT);
     }
 
-    /** 词表口径币种取值大写（CNY/HKD/USD）。 */
+ /** 词表口径币种取值大写（CNY/HKD/USD）。 */
     private static String ccyValue(Ccy v) {
         return v == Ccy.CCY_UNKNOWN ? null : v.name();
     }

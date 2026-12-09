@@ -3,7 +3,7 @@ package world.willfrog.datafrog.server.task;
 import java.time.OffsetDateTime;
 
 /**
- * 修改任务表 datafrog_modification_task 的实体映射（014-data-05）。
+ * 修改任务表 datafrog_modification_task 的实体映射。
  * 字段语义以 db/datafrog-modification-task-v1.sql 的列注释为准。
  */
 public class ModificationTaskEntity {

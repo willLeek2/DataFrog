@@ -13,18 +13,18 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface DataObjectMapper {
 
-    /** 枚举过滤条件（014-data-04）：对象行条件四件（含属主等值，bob 节点 c 裁定）+ ACTIVE 版本行
-     *  覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层直接走 listActive（01 纯分页行为不动）。 */
+ /** 枚举过滤条件：对象行条件四件（含属主等值）+ ACTIVE 版本行
+ * 覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层直接走 listActive（01 纯分页行为不动）。 */
     record ListFilters(String semanticName, String fieldName, String coverageScopeSubstring,
                        String coverageStartFrom, String coverageEndTo, String freshnessSince,
                        String owner) {
 
-        /** 任一覆盖条件非空时需要 JOIN ACTIVE 版本行下推。 */
+ /** 任一覆盖条件非空时需要 JOIN ACTIVE 版本行下推。 */
         public boolean joinVersion() {
             return notBlank(coverageStartFrom) || notBlank(coverageEndTo) || notBlank(freshnessSince);
         }
 
-        /** 全部条件留空。 */
+ /** 全部条件留空。 */
         public boolean isEmpty() {
             return !notBlank(semanticName) && !notBlank(fieldName) && !notBlank(coverageScopeSubstring)
                     && !notBlank(owner) && !joinVersion();
@@ -65,7 +65,7 @@ public interface DataObjectMapper {
             """)
     DataObjectRow getById(@Param("id") String id);
 
-    /** 软删（保留策略任务前不物理删；规范篇拍板 6 保留策略联动生命周期）。deleted_at 记软删时刻。 */
+ /** 软删（保留策略任务前不物理删； 保留策略联动生命周期）。deleted_at 记软删时刻。 */
     @Update("UPDATE datafrog_data_object SET status = 'DELETED', deleted_at = #{now}, updated_at = #{now} WHERE id = #{id}")
     int markDeleted(@Param("id") String id, @Param("now") long now);
 
@@ -88,13 +88,13 @@ public interface DataObjectMapper {
             """)
     java.util.List<DataObjectRow> listActive(@Param("limit") int limit, @Param("offset") int offset);
 
-    /**
-     * 过滤枚举（014-data-04，动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
-     * 取 name（挂靠的语义定义本身就是字段级语义单元，定义表没有独立字段列）；覆盖条件三件经
-     * JOIN datafrog_object_version(status='ACTIVE') 下推（01 已建 partial index）。
-     * 断言状态过滤不在 SQL（结论现算不落库，归 service 两段式）：调用方带断言过滤时 limit 传 null，
-     * 本方法就不带 LIMIT/OFFSET、候选按 id 序全量取出；无断言过滤时 limit 非 null，SQL 直出分页。
-     */
+ /**
+ * 过滤枚举（动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
+ * 取 name（挂靠的语义定义本身就是字段级语义单元，定义表没有独立字段列）；覆盖条件三件经
+ * JOIN datafrog_object_version(status='ACTIVE') 下推（01 已建 partial index）。
+ * 断言状态过滤不在 SQL（结论现算不落库，归 service 两段式）：调用方带断言过滤时 limit 传 null，
+ * 本方法就不带 LIMIT/OFFSET、候选按 id 序全量取出；无断言过滤时 limit 非 null，SQL 直出分页。
+ */
     @Select("""
             <script>
             SELECT o.id AS "id", o.name AS "name", o.description AS "description", o.source_type AS "sourceType",
@@ -145,7 +145,7 @@ public interface DataObjectMapper {
     java.util.List<DataObjectRow> listFiltered(@Param("f") ListFilters f, @Param("limit") Integer limit,
                                                @Param("offset") int offset);
 
-    /** 与 {@link #listFiltered} 同一组过滤条件的计数（无断言过滤路径算 next_page_token 用）。 */
+ /** 与 {@link #listFiltered} 同一组过滤条件的计数（无断言过滤路径算 next_page_token 用）。 */
     @Select("""
             <script>
             SELECT COUNT(*)
@@ -181,7 +181,7 @@ public interface DataObjectMapper {
             """)
     long countFiltered(@Param("f") ListFilters f);
 
-    /** 软删对象分页（014-data-05 清理执行体扫描到期候选用）。 */
+ /** 软删对象分页（ 清理执行体扫描到期候选用）。 */
     @Select("""
             SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
                 owner AS "owner", visibility AS "visibility",
@@ -201,7 +201,7 @@ public interface DataObjectMapper {
     @Select("SELECT COUNT(*) FROM datafrog_data_object WHERE status = 'ACTIVE'")
     long countActive();
 
-    /** 按对象 id 集合批量取行（014-data-05 语义查询的回表拼接用）。 */
+ /** 按对象 id 集合批量取行（ 语义查询的回表拼接用）。 */
     @Select("""
             <script>
             SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
@@ -221,7 +221,7 @@ public interface DataObjectMapper {
             """)
     java.util.List<DataObjectRow> getByIds(@Param("ids") java.util.List<String> ids);
 
-    /** 表存在性检查（建表脚本可重复执行；缺失=部署链路没跑 DDL，加载器据此 fail-fast）。 */
+ /** 表存在性检查（建表脚本可重复执行；缺失=部署链路没跑 DDL，加载器据此 fail-fast）。 */
     @Select("SELECT to_regclass('datafrog_data_object') IS NOT NULL")
     boolean tableExists();
 }

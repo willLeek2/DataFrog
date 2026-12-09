@@ -44,14 +44,14 @@ import java.nio.file.Path;
  * problem+json。可见性骨架（VisibilityGuard）在详情/删除/导出/下载前判定，列表逐张过滤。
  *
  * total 的取舍：proto 列表应答是有意设计的纯分页枚举（不带总数），HTTP 列表另经服务层
- * 旁路取过滤后计数（014-data-05 方案 D4 起 total 与 nextPageToken 都按过滤后口径）；
+ * 旁路取过滤后计数（ 起 total 与 nextPageToken 都按过滤后口径）；
  * 卡片本身仍全部经 01 的信封与 proto 契约，不绕开。
  */
 @RestController
 @RequestMapping(SessionAuthFilter.API_PREFIX)
 public class DataObjectController {
 
-    /** 分页口径单一来源是 01 的公开常量，缺省页大小与页大小上限不在两处维护。 */
+ /** 分页口径单一来源是 01 的公开常量，缺省页大小与页大小上限不在两处维护。 */
     private static final int DEFAULT_LIMIT = DataObjectServiceImpl.DEFAULT_PAGE_SIZE;
     private static final int MAX_LIMIT = DataObjectServiceImpl.MAX_PAGE_SIZE;
 
@@ -79,25 +79,25 @@ public class DataObjectController {
         this.objectMapper = objectMapper;
     }
 
-    /**
-     * GET /data-objects?limit=&offset=&filter_...=（014-data-05 方案 D4）。
-     * limit 缺省 20、上限 200（口径照抄 01 的 pageSizeOf：非正取缺省，超上限截断）；
-     * offset 是十进制起始位，缺省 0，非十进制或负数归 400。翻译成 proto 的 page_size /
-     * page_token（offset 字符串，首页空串）。
-     *
-     * 过滤参数七个，参数名与 proto 字段名一致，全部可选：filter_semantic_name、
-     * filter_field_name、filter_coverage_scope_substring、filter_coverage_start_from、
-     * filter_coverage_end_to、filter_freshness_since、filter_assertion_status。
-     * filter_owner 不接受调用方传入（bob 必写句）：请求里出现该参数名直接 400，
-     * 服务端固定填当前登录用户——所以七个参数都留空时 HTTP 列表也只列这个用户
-     * 自己的对象，与 01 的全库分页不同；全库分页行为保留给进程内不带属主条件的
-     * 内部调用。HTTP 面与主仓库工具路径同口径（属主过滤是平台对自己列表的约束）。
-     *
-     * total 与 nextPageToken 都按过滤后计数（bob 必写句）：nextPageToken 直接透传
-     * proto 应答（rpc 层已按「offset+本页条数<过滤后总数」推进）；total 经旁路一次
-     * 服务层过滤列表取 page.total（proto 应答是有意设计的纯分页枚举、不带总数，
-     * 旁路 limit=1 只为拿计数；带断言过滤时计数经两段式现算，同样准确）。
-     */
+ /**
+ * GET /data-objects?limit=&offset=&filter_...=。
+ * limit 缺省 20、上限 200（口径照抄 01 的 pageSizeOf：非正取缺省，超上限截断）；
+ * offset 是十进制起始位，缺省 0，非十进制或负数归 400。翻译成 proto 的 page_size /
+ * page_token（offset 字符串，首页空串）。
+ *
+ * 过滤参数七个，参数名与 proto 字段名一致，全部可选：filter_semantic_name、
+ * filter_field_name、filter_coverage_scope_substring、filter_coverage_start_from、
+ * filter_coverage_end_to、filter_freshness_since、filter_assertion_status。
+ * filter_owner 不接受调用方传入（bob 必写句）：请求里出现该参数名直接 400，
+ * 服务端固定填当前登录用户——所以七个参数都留空时 HTTP 列表也只列这个用户
+ * 自己的对象，与 01 的全库分页不同；全库分页行为保留给进程内不带属主条件的
+ * 内部调用。HTTP 面与主仓库工具路径同口径（属主过滤是平台对自己列表的约束）。
+ *
+ * total 与 nextPageToken 都按过滤后计数（bob 必写句）：nextPageToken 直接透传
+ * proto 应答（rpc 层已按「offset+本页条数<过滤后总数」推进）；total 经旁路一次
+ * 服务层过滤列表取 page.total（proto 应答是有意设计的纯分页枚举、不带总数，
+ * 旁路 limit=1 只为拿计数；带断言过滤时计数经两段式现算，同样准确）。
+ */
     @GetMapping("/data-objects")
     public JsonNode list(@RequestParam(required = false) Integer limit,
                          @RequestParam(required = false) String offset,
@@ -131,7 +131,7 @@ public class DataObjectController {
                         ? world.willfrog.datafrog.idl.AssertionStatus.ASSERTION_STATUS_UNKNOWN
                         : world.willfrog.datafrog.idl.AssertionStatus.valueOf(
                                 "ASSERTION_STATUS_" + statusFilter.name()))
-                // 服务端固定注入当前登录用户（D4：HTTP 列表只列自己的对象）
+ // 服务端固定注入当前登录用户（D4：HTTP 列表只列自己的对象）
                 .setFilterOwner(userId)
                 .build();
         ListDataObjectsResponse response = dataObjectService.listDataObjects(protoRequest);
@@ -140,14 +140,14 @@ public class DataObjectController {
         }
         ArrayNode items = objectMapper.createArrayNode();
         for (var card : response.getCardsList()) {
-            // 属主已在 SQL 层过滤，这里保留逐卡判定作为将来可见性档位扩展的接缝
-            // （骨架期唯一规则仍是 owner 相等，注入属主后恒可见）
+ // 属主已在 SQL 层过滤，这里保留逐卡判定作为将来可见性档位扩展的接缝
+ // （骨架期唯一规则仍是 owner 相等，注入属主后恒可见）
             if (!visibilityGuard.isVisible(card.getOwner(), userId)) {
                 continue;
             }
             items.add(objectMapper.readTree(JsonFormat.printer().print(card)));
         }
-        // total 旁路：与上面同一组过滤条件取一次服务层列表，只用它的过滤后计数
+ // total 旁路：与上面同一组过滤条件取一次服务层列表，只用它的过滤后计数
         DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
                 filter_semantic_name, filter_field_name, filter_coverage_scope_substring,
                 filter_coverage_start_from, filter_coverage_end_to, filter_freshness_since, userId);
@@ -161,7 +161,7 @@ public class DataObjectController {
         return body;
     }
 
-    /** GET /data-objects/{id}：详情。不可见归 403 FORBIDDEN_VISIBILITY，与方案映射表一致。 */
+ /** GET /data-objects/{id}：详情。不可见归 403 FORBIDDEN_VISIBILITY，与方案映射表一致。 */
     @GetMapping("/data-objects/{objectId}")
     public JsonNode get(@PathVariable String objectId, HttpServletRequest request) throws IOException {
         String userId = AuthContext.requireUserId(request);
@@ -174,16 +174,16 @@ public class DataObjectController {
         return objectMapper.readTree(JsonFormat.printer().print(response.getCard()));
     }
 
-    /**
-     * DELETE /data-objects/{id}：软删。
-     * 方案新增规则，审查时确认：删除仅限属主。骨架期可见性唯一规则就是 owner 相等，
-     * requireVisible 在这里同时充当删除的属主校验；将来可见性档位扩展后（如系统来源
-     * 全员可见），此处必须单独保留属主判断，不能再复用可见性结论。
-     */
+ /**
+ * DELETE /data-objects/{id}：软删。
+ * 方案新增规则，审查时确认：删除仅限属主。骨架期可见性唯一规则就是 owner 相等，
+ * requireVisible 在这里同时充当删除的属主校验；将来可见性档位扩展后（如系统来源
+ * 全员可见），此处必须单独保留属主判断，不能再复用可见性结论。
+ */
     @DeleteMapping("/data-objects/{objectId}")
     public ResponseEntity<Void> delete(@PathVariable String objectId, HttpServletRequest request) {
         String userId = AuthContext.requireUserId(request);
-        // 先取登记卡：既做可见性/属主判定，也让不存在的对象在删除前得到 404 而不是张冠李戴
+ // 先取登记卡：既做可见性/属主判定，也让不存在的对象在删除前得到 404 而不是张冠李戴
         GetDataObjectResponse existing = dataObjectService.getDataObject(
                 GetDataObjectRequest.newBuilder().setObjectId(objectId).build());
         if (!existing.getResult().getOk()) {
@@ -198,22 +198,22 @@ public class DataObjectController {
         return ResponseEntity.noContent().build();
     }
 
-    /**
-     * GET /data-objects/{id}/export?version=：触发导出并回分片清单。
-     * version 缺省或非正时取登记卡 current_version（正常流程即 ACTIVE 行）。不回传服务端的
-     * export_dir（服务器内部路径不下发），每片改附本端点的下载路径。
-     *
-     * 导出触发限额（014-data-05 方案 D8）：每用户每日次数与同对象冷却间隔（热配置起始值
-     * 50 次 / 60 秒），超限 429 RATE_LIMITED（06 预留码由 05 产出）。限额判断放在可见性
-     * 判定之后——不可见对象的请求连额度都不该消耗；触发即计数，导出随后成败都算一次。
-     * 分片下载通道（downloadShard）的「文件不在就补一次导出」不另计触发（方案只把本
-     * 端点定义为触发面）。
-     *
-     * 已知边界（审查 P2 记账，接受现状）：本端点按方案字面每次触发全量重导出（清空目录重写），
-     * 与下载通道的「文件已在就跳过」不完全对称；并发下「下载在读、导出清空重写」有竞态窗口，
-     * 已打开句柄能读完，但「校验存在→打开」之间可能 FileNotFoundException 落成 500。
-     * 窗口小、影响低，将来如需收紧再做「清单齐整就跳过重导出」。
-     */
+ /**
+ * GET /data-objects/{id}/export?version=：触发导出并回分片清单。
+ * version 缺省或非正时取登记卡 current_version（正常流程即 ACTIVE 行）。不回传服务端的
+ * export_dir（服务器内部路径不下发），每片改附本端点的下载路径。
+ *
+ * 导出触发限额：每用户每日次数与同对象冷却间隔（热配置起始值
+ * 50 次 / 60 秒），超限 429 RATE_LIMITED（06 预留码由 05 产出）。限额判断放在可见性
+ * 判定之后——不可见对象的请求连额度都不该消耗；触发即计数，导出随后成败都算一次。
+ * 分片下载通道（downloadShard）的「文件不在就补一次导出」不另计触发（方案只把本
+ * 端点定义为触发面）。
+ *
+ * 已知边界（接受现状）：本端点按方案字面每次触发全量重导出（清空目录重写），
+ * 与下载通道的「文件已在就跳过」不完全对称；并发下「下载在读、导出清空重写」有竞态窗口，
+ * 已打开句柄能读完，但「校验存在→打开」之间可能 FileNotFoundException 落成 500。
+ * 窗口小、影响低，将来如需收紧再做「清单齐整就跳过重导出」。
+ */
     @GetMapping("/data-objects/{objectId}/export")
     public JsonNode export(@PathVariable String objectId,
                            @RequestParam(required = false) Integer version,
@@ -251,13 +251,13 @@ public class DataObjectController {
         return body;
     }
 
-    /**
-     * GET /data-objects/{id}/export/shards/{fileName}?version=：分片下载通道。
-     * 文件已存在就直接流式回（同对象同版本导出落同一目录，避免每次下载都重复全量导出）；
-     * 不存在才触发一次导出再定位。字段说明附表（field_notes.csv）随导出落同一目录，
-     * 同样可经本通道取；aggregate checksum 不落盘成文件（只在导出应答 JSON 里），
-     * 没有对应的下载物。
-     */
+ /**
+ * GET /data-objects/{id}/export/shards/{fileName}?version=：分片下载通道。
+ * 文件已存在就直接流式回（同对象同版本导出落同一目录，避免每次下载都重复全量导出）；
+ * 不存在才触发一次导出再定位。字段说明附表（field_notes.csv）随导出落同一目录，
+ * 同样可经本通道取；aggregate checksum 不落盘成文件（只在导出应答 JSON 里），
+ * 没有对应的下载物。
+ */
     @GetMapping("/data-objects/{objectId}/export/shards/{fileName}")
     public void downloadShard(@PathVariable String objectId,
                               @PathVariable String fileName,
@@ -276,8 +276,8 @@ public class DataObjectController {
         Path file = exportFiles.resolveShardFile(objectId, effectiveVersion, fileName);
         if (!Files.isRegularFile(file)) {
             if (Files.isDirectory(exportFiles.exportDirOf(objectId, effectiveVersion))) {
-                // 导出目录在而文件不在 = 文件名不在本次导出清单里（客户端笔误或拿了旧清单），
-                // 回 404；不触发无谓的全量导出（大对象时是重 IO）再回 500
+ // 导出目录在而文件不在 = 文件名不在本次导出清单里（客户端笔误或拿了旧清单），
+ // 回 404；不触发无谓的全量导出（大对象时是重 IO）再回 500
                 throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND",
                         "本次导出清单里没有这个文件: " + fileName);
             }
@@ -288,30 +288,30 @@ public class DataObjectController {
             }
         }
         if (!Files.isRegularFile(file)) {
-            // 刚导出完仍定位不到 = 文件名本就不在清单里，同样归 404 而不是 500
+ // 刚导出完仍定位不到 = 文件名本就不在清单里，同样归 404 而不是 500
             throw new ApiException(HttpStatus.NOT_FOUND, "NOT_FOUND",
                     "本次导出清单里没有这个文件: " + fileName);
         }
         response.setStatus(HttpServletResponse.SC_OK);
         response.setContentType(exportFiles.contentTypeFor(fileName).toString());
         response.setContentLengthLong(Files.size(file));
-        // fileName 被字符白名单约束为纯 ASCII，Content-Disposition 里无需再做文件名编码
+ // fileName 被字符白名单约束为纯 ASCII，Content-Disposition 里无需再做文件名编码
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + fileName + "\"");
         try (InputStream in = Files.newInputStream(file)) {
             in.transferTo(response.getOutputStream());
         }
     }
 
-    /** proto3 builder 的 setString 不接受 null，HTTP 参数缺省统一转空串。 */
+ /** proto3 builder 的 setString 不接受 null，HTTP 参数缺省统一转空串。 */
     private static String orEmpty(String raw) {
         return raw == null ? "" : raw;
     }
 
-    /**
-     * filter_assertion_status 的枚举解析：缺省、空串、UNKNOWN 都表示不加断言条件（回 null）；
-     * 合法值 NO_ASSERTIONS/PASS/PARTIAL/FAIL（domain 枚举即此短名，与 proto 枚举同名去前缀）；
-     * 带 ASSERTION_STATUS_ 前缀的长写同样接受（与 proto 字段值形态一致）；其余值 400。
-     */
+ /**
+ * filter_assertion_status 的枚举解析：缺省、空串、UNKNOWN 都表示不加断言条件（回 null）；
+ * 合法值 NO_ASSERTIONS/PASS/PARTIAL/FAIL（domain 枚举即此短名，与 proto 枚举同名去前缀）；
+ * 带 ASSERTION_STATUS_ 前缀的长写同样接受（与 proto 字段值形态一致）；其余值 400。
+ */
     private world.willfrog.datafrog.server.objectdata.domain.AssertionStatus parseAssertionStatus(String raw) {
         if (raw == null || raw.isBlank() || "UNKNOWN".equals(raw.trim())
                 || "ASSERTION_STATUS_UNKNOWN".equals(raw.trim())) {
@@ -351,7 +351,7 @@ public class DataObjectController {
         }
     }
 
-    /** version 缺省或非正时取登记卡当前版本；显式正数原样使用。 */
+ /** version 缺省或非正时取登记卡当前版本；显式正数原样使用。 */
     private static int resolveVersion(Integer version, int currentVersion) {
         return version == null || version <= 0 ? currentVersion : version;
     }

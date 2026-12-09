@@ -8,7 +8,7 @@ import org.apache.ibatis.annotations.Select;
 import java.util.List;
 
 /**
- * 留存与清理的执行核验记录（014-data-05 方案 D7）。表 datafrog_retention_check_record
+ * 留存与清理的执行核验记录。表 datafrog_retention_check_record
  * （DDL 见 db/datafrog-objectstore-v3.sql）。写入口只有 RetentionCheckRecorder；
  * 查询面经维护端点 GET /maintenance/retention-checks 按对象与裁定结果过滤。
  */
@@ -22,7 +22,7 @@ public interface RetentionCheckMapper {
                @Param("expected") String expected, @Param("actual") String actual,
                @Param("verdict") String verdict, @Param("detail") String detail, @Param("now") long now);
 
-    /** 过滤查询：object_id 与 verdict 都可空（空=不过滤），按核验时刻降序。 */
+ /** 过滤查询：object_id 与 verdict 都可空（空=不过滤），按核验时刻降序。 */
     @Select("""
             <script>
             SELECT id AS "id", object_id AS "objectId", check_type AS "checkType",

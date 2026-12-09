@@ -8,10 +8,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
 /**
- * 启动时检查 05 的库表增量都在（014-data-05 方案 D12）：对象行三列（retention_days、
+ * 启动时检查 05 的库表增量都在：对象行三列（retention_days、
  * version_keep_last、deleted_at）、版本行一列（content_purged_at）、两张新表
- * （datafrog_retention_check_record、datafrog_export_rate_ledger）。缺失即启动失败——
- * 纪律与 01/02 一致：DDL 可重复执行、部署前执行、缺了就立即失败而不是等到第一次
+ * （datafrog_retention_check_record、datafrog_export_rate_ledger）。缺失即启动失败
+ * 纪律与生成任务表守卫一致：DDL 可重复执行、部署前执行、缺了就立即失败而不是等到第一次
  * 清理或限额判断才暴露。DDL 文件 db/datafrog-objectstore-v3.sql。
  */
 @Component
@@ -28,8 +28,8 @@ public class RetentionSchemaGuard implements ApplicationRunner {
     @Override
     public void run(ApplicationArguments args) {
         try {
-            // 用 COUNT(*) 而非 SELECT 1 LIMIT 1：空表返回 0 行会让 queryForObject 抛
-            // EmptyResultDataAccessException，把「表存在但为空」误判成缺表（02 泳道首战即踩中）。
+ // 用 COUNT(*) 而非 SELECT 1 LIMIT 1：空表返回 0 行会让 queryForObject 抛
+ // EmptyResultDataAccessException，把「表存在但为空」误判成缺表（02 泳道首战即踩中）。
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM datafrog_retention_check_record", Integer.class);
             jdbcTemplate.queryForObject("SELECT COUNT(*) FROM datafrog_export_rate_ledger", Integer.class);
         } catch (Exception e) {

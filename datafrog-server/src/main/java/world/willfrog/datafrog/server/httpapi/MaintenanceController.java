@@ -16,7 +16,7 @@ import world.willfrog.datafrog.server.maintenance.SemanticIndexRebuildService;
 import world.willfrog.datafrog.server.semanticindex.SemanticIndexSettings;
 
 /**
- * 维护端点（014-data-05 方案 D7/D9/D10）：留存核验查询、语义索引重建、索引失败计数
+ * 维护端点：留存核验查询、语义索引重建、索引失败计数
  * 状态。三端点共用名单鉴权（MaintenanceAccessGuard）：热配置
  * datafrog.maintenance.admin-user-ids 默认空名单=全部关闭（403 MAINTENANCE_FORBIDDEN），
  * 验收与生产要用时经热配置组下发名单。
@@ -51,10 +51,10 @@ public class MaintenanceController {
         this.objectMapper = objectMapper;
     }
 
-    /**
-     * 留存与清理的核验记录查询（方案 D7）：object_id 与 verdict（OK / VIOLATION）可选；
-     * 异常显式标记=VIOLATION 可独立过滤，人工介入路径就是查这个端点。
-     */
+ /**
+ * 留存与清理的核验记录查询：object_id 与 verdict（OK / VIOLATION）可选；
+ * 异常显式标记=VIOLATION 可独立过滤，人工介入路径就是查这个端点。
+ */
     @GetMapping("/maintenance/retention-checks")
     public JsonNode retentionChecks(@RequestParam(name = "object_id", required = false) String objectId,
                                     @RequestParam(required = false) String verdict,
@@ -68,17 +68,17 @@ public class MaintenanceController {
                 verdict == null || verdict.isBlank() ? null : verdict));
     }
 
-    /** 语义索引重建（方案 D9）：全量重写加孤儿对账两段，应答四个计数。 */
+ /** 语义索引重建：全量重写加孤儿对账两段，应答四个计数。 */
     @PostMapping("/maintenance/semantic-index/rebuild")
     public JsonNode rebuildIndex(HttpServletRequest request) {
         accessGuard.requireAdmin(AuthContext.requireUserId(request));
         return objectMapper.valueToTree(rebuildService.rebuild());
     }
 
-    /**
-     * 索引失败计数状态（方案 D9）：两计数为进程内即时快照（重启清零，长期趋势看日志），
-     * 另带当前集合名与向量维度，便于核对重建目标。
-     */
+ /**
+ * 索引失败计数状态：两计数为进程内即时快照（重启清零，长期趋势看日志），
+ * 另带当前集合名与向量维度，便于核对重建目标。
+ */
     @GetMapping("/maintenance/semantic-index/status")
     public JsonNode indexStatus(HttpServletRequest request) {
         accessGuard.requireAdmin(AuthContext.requireUserId(request));

@@ -28,10 +28,10 @@ public interface DataObjectVersionMapper {
                @Param("coverageStart") String coverageStart, @Param("contentPath") String contentPath,
                @Param("now") long now);
 
-    /**
-     * 版本行插入时不落 part（先有行再有内容落盘）；part 落盘成功后由本方法推进数据覆盖事实。
-     * newPartChecksum 传 JSON 编码后的标量（即带双引号的 sha256 串），拼接用 JSONB 的 || 操作符。
-     */
+ /**
+ * 版本行插入时不落 part（先有行再有内容落盘）；part 落盘成功后由本方法推进数据覆盖事实。
+ * newPartChecksum 传 JSON 编码后的标量（即带双引号的 sha256 串），拼接用 JSONB 的 || 操作符。
+ */
     @Update("""
             UPDATE datafrog_object_version SET
                 part_count = part_count + 1,
@@ -76,7 +76,7 @@ public interface DataObjectVersionMapper {
             """)
     DataObjectVersionRow getActive(@Param("objectId") String objectId);
 
-    /** 某对象的全部版本行（014-data-05 清理执行体的版本级保留扫描用）。 */
+ /** 某对象的全部版本行（ 清理执行体的版本级保留扫描用）。 */
     @Select("""
             SELECT object_id AS "objectId", version AS "version", version_note AS "versionNote",
                 prev_version AS "prevVersion", coverage_start AS "coverageStart",
@@ -91,11 +91,11 @@ public interface DataObjectVersionMapper {
             """)
     List<DataObjectVersionRow> listByObject(@Param("objectId") String objectId);
 
-    /** 升版封存：旧版本行置 SUPERSEDED；封存后 advanceWatermark 的 WHERE 条件使其不再可写。 */
+ /** 升版封存：旧版本行置 SUPERSEDED；封存后 advanceWatermark 的 WHERE 条件使其不再可写。 */
     @Update("UPDATE datafrog_object_version SET status = 'SUPERSEDED' WHERE object_id = #{objectId} AND version = #{version}")
     int supersede(@Param("objectId") String objectId, @Param("version") int version);
 
-    /** 内容物理清理标记（014-data-05 方案 D6）：只删内容文件不删行，行上留「内容已清」档案事实。 */
+ /** 内容物理清理标记：只删内容文件不删行，行上留「内容已清」档案事实。 */
     @Update("UPDATE datafrog_object_version SET content_purged_at = #{now} "
             + "WHERE object_id = #{objectId} AND version = #{version} AND content_purged_at IS NULL")
     int markContentPurged(@Param("objectId") String objectId, @Param("version") int version,
