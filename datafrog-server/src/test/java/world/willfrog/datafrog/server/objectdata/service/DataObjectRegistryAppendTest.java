@@ -121,6 +121,19 @@ class DataObjectRegistryAppendTest {
         assertEquals(List.of(), store.listPartFileNames(OBJECT_ID + "/v2"));
     }
 
+    @Test
+    void appendFailureAfterRenameDoesNotLeaveUnrecordedPart() {
+        ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(activeVersion(1, OBJECT_ID + "/v1", 1, seed.rowCount()));
+        versionMapper.failAdvanceWatermark();
+
+        assertThrows(IllegalStateException.class,
+                () -> registry.append(OBJECT_ID, APPEND_ONE_ROW, "fail-after-rename"));
+        assertEquals(List.of("part-000001.parquet"), store.listPartFileNames(OBJECT_ID + "/v1"));
+        assertEquals(1, versionMapper.activePartCount());
+    }
+
     private static DataObjectRow objectRow(String genTask) {
         return new DataObjectRow(
                 OBJECT_ID, "append-object", "parallel append fixture", "user", "owner-1", "private",
@@ -261,6 +274,15 @@ class DataObjectRegistryAppendTest {
         private DataObjectVersionRow active;
         private DataObjectVersionRow lockedOverride;
         private int getActiveCount;
+        private boolean failAdvanceWatermark;
+
+        synchronized void failAdvanceWatermark() {
+            this.failAdvanceWatermark = true;
+        }
+
+        synchronized int activePartCount() {
+            return active == null ? 0 : active.partCount();
+        }
 
         synchronized void setActive(DataObjectVersionRow row) {
             this.active = row;
@@ -283,6 +305,9 @@ class DataObjectRegistryAppendTest {
         public synchronized int advanceWatermark(String objectId, int version, String newPartChecksum,
                                                 long rowCount, String coverageEnd, String contentChecksum,
                                                 long now) {
+            if (failAdvanceWatermark) {
+                throw new IllegalStateException("submit failed after rename");
+            }
             if (!matches(active, objectId) || active.version() != version || !"ACTIVE".equals(active.status())) {
                 return 0;
             }

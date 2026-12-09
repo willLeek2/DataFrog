@@ -531,7 +531,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return v == Adjustment.ADJUSTMENT_UNKNOWN ? null : v.name().toLowerCase(Locale.ROOT);
     }
 
- /** 词表口径币种取值大写（CNY/HKD/USD）。 */
+ /** 币种取值大写（CNY/HKD/USD）。 */
     private static String ccyValue(Ccy v) {
         return v == Ccy.CCY_UNKNOWN ? null : v.name();
     }

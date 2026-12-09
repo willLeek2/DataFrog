@@ -593,6 +593,11 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
         } catch (ObjectStoreExceptions.InvalidArgumentException e) {
             return reviewError(ERR_INVALID_SPEC, e.getMessage());
         } catch (Exception e) {
+            List<DataObjectRow> afterConflict = dataObjectMapper.listByGenTask(task.getId());
+            if (afterConflict != null && !afterConflict.isEmpty()) {
+                String objectId = afterConflict.get(0).id() == null ? "" : afterConflict.get(0).id();
+                return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), normalized, objectId, "", "");
+            }
             log.warn("generation review register failed: task={} err={}", task.getId(), e.toString());
             return reviewError(ERR_REGISTRATION_FAILED, "register failed: " + e.getMessage());
         }
@@ -605,6 +610,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static ReviewGenerationTaskResponse reviewError(String code, String message) {
         return new ReviewGenerationTaskResponse("", "", "", "", code, message);
     }
+
 
     private ProductIngestResult ingestRunProducts(GenerationTaskEntity task) {
         int total = 0;

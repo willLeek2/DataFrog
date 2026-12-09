@@ -14,11 +14,10 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.regex.Pattern;
 
 /**
- * 条件筛选的 HTTP 入口。本轮只有执行端点：解析端点要新增大模型
- * 聊天调用，编码（方案待拍板项第一件）。执行端点收
- * 调用方确认过的条件清单原文——确认动作由调用方持有，服务端无草稿状态。
+ * 条件筛选的 HTTP 入口。当前只有执行端点。解析端点需要新增大模型聊天调用，当前版本不提供。
+ * 执行端点收调用方确认过的条件清单原文——确认动作由调用方持有，服务端无草稿状态。
  *
- * 请求体三个键（camelCase，与 02/05 既有 HTTP 体一致）：conditions（条件清单，每条
+ * 请求体三个键（camelCase，与现有 HTTP 体一致）：conditions（条件清单，每条
  * semanticName / operator / value / 可选 timeScope{from,to}）、symbolPool（股票池）、
  * 可选 asOf（数据口径日期，缺省为各对象最新覆盖）。
  *

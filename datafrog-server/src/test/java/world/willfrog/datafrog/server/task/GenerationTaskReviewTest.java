@@ -3,6 +3,7 @@ package world.willfrog.datafrog.server.task;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DuplicateKeyException;
 import world.willfrog.alphafrogmicro.agent.idl.AgentArtifactMessage;
 import world.willfrog.alphafrogmicro.agent.idl.AgentRunStatusMessage;
 import world.willfrog.datafrog.idl.GetGenerationTaskRequest;
@@ -248,6 +249,43 @@ class GenerationTaskReviewTest {
         verify(productStore, never()).concatValidatedCsv(anyString());
     }
 
+    @Test
+    void approveAfterOwnerDeletedObjectReturnsFirstObjectId() {
+        GenerationTaskEntity succeeded = terminalTask("task-ok", GenerationTaskStateMachine.SUCCEEDED, false);
+        when(taskMapper.findById("task-ok")).thenReturn(succeeded);
+        when(dataObjectMapper.listByGenTask("task-ok")).thenReturn(List.of(objectRow("ds_ok", "DELETED")));
+
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse response =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+
+        assertEquals("ds_ok", response.objectId());
+        assertEquals("APPROVE", response.decision());
+        verify(registryService, never()).register(any());
+    }
+
+    @Test
+    void concurrentApproveUniqueConflictReturnsExistingObject() {
+        GenerationTaskEntity succeeded = terminalTask("task-ok", GenerationTaskStateMachine.SUCCEEDED, false);
+        when(taskMapper.findById("task-ok")).thenReturn(succeeded);
+        GenerationProductEntity row = new GenerationProductEntity();
+        row.setTaskId("task-ok");
+        row.setShardId("1");
+        row.setValidated(true);
+        when(productStore.listValidated("task-ok")).thenReturn(List.of(row));
+        when(productStore.concatValidatedCsv("task-ok")).thenReturn(VALID_CSV);
+        when(registryService.register(any())).thenThrow(new DuplicateKeyException("idx_df_data_object_gen_task_unique"));
+        when(dataObjectMapper.listByGenTask("task-ok"))
+                .thenReturn(List.of())
+                .thenReturn(List.of(objectRow("ds_ok")));
+
+        GenerationTaskServiceImpl.ReviewGenerationTaskResponse response =
+                service.reviewGenerationTask("task-ok", "APPROVE");
+
+        assertEquals("ds_ok", response.objectId());
+        assertEquals("APPROVE", response.decision());
+        assertTrue(response.errorCode().isEmpty());
+    }
+
     private static GenerationTaskEntity runningTask(String id) {
         GenerationTaskEntity task = terminalTask(id, GenerationTaskStateMachine.RUNNING, false);
         task.setFinishedAt(null);
@@ -273,10 +311,14 @@ class GenerationTaskReviewTest {
     }
 
     private static DataObjectRow objectRow(String objectId) {
+        return objectRow(objectId, "ACTIVE");
+    }
+
+    private static DataObjectRow objectRow(String objectId, String status) {
         return new DataObjectRow(
                 objectId, "obj-a", "daily bars", "user", "7", "private",
                 "[]", "cn-equity", "daily", "agent", "task-ok",
-                "[]", "[\"trade_date\"]", "[]", null, null, 1, "csv", "none", "ACTIVE",
+                "[]", "[\"trade_date\"]", "[]", null, null, 1, "csv", "none", status,
                 0L, 0L, null, null, null);
     }
 

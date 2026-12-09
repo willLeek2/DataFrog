@@ -10,8 +10,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * DataObjectRegistryService 的 upsertIndexQuietly 捕获处与删除路径的 deleteIndexQuietly
  * 捕获处各一行；查询面经维护端点 GET /maintenance/semantic-index/status 透出。
  *
- * 如实写明形态：这是进程内计数不是持久指标——进程重启清零；要长期趋势时看出处在日志
- * （两处捕获都记 error 日志，计数只是聚合视图）。
+ * 这是进程内计数，不是持久指标：进程重启清零。两处捕获都记 error 日志，计数是聚合视图。
  */
 @Component
 public class SemanticIndexFailureCounter {

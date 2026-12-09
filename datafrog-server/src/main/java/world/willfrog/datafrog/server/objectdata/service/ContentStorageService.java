@@ -34,7 +34,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 /**
- * 内容存储：CSV 进、Parquet part 落盘、两级校验和（D5）、第 10 节 CSV 导出。
+ * 内容存储：CSV 进、Parquet part 落盘、两级校验和、CSV 导出。
  *
  * 存储形态：数据根（datafrog.objectstore.data-root，默认 data/objectstore）下按
  * <object_id>/v<version>/part-<六位序号>.parquet 分 part 存放；part 文件一旦写入永不改写，
@@ -42,12 +42,12 @@ import java.util.zip.ZipOutputStream;
  * 缺失三态（NA/NULL/PENDING 占位字符串）因此可以原样穿透存储，
  * 类型化与数值校验由生产侧负责。
  *
- * 校验和口径（D5 + 第 11 节示例三）：每个 part 落盘时算自己的 sha256（写入后不变）；
+ * 校验和口径：每个 part 落盘时算自己的 sha256（写入后不变）；
  * 版本行 content_checksum = 当前全部 part 按文件名升序拼接的 sha256（随追加重算）；
  * 导出 aggregate_checksum = 导出分片逐片解压、按文件名升序依序拼接的 sha256
  * （与版本行 checksum 公式相同、文件集不同，不必相等）。
  *
- * 导出（第 10 节）：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列（YYYY-MM-DD）自动附
+ * 导出：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列（YYYY-MM-DD）自动附
  * YYYYMMDD 伴随列；单文件超上限则分片，每片独立带表头；声明 zip 时逐片打 zip；
  * 另附字段说明附表。单片上限 100 万数据行（表头不算一行），写出到临时目录后原子替换对外目录。
  *
@@ -410,7 +410,7 @@ public class ContentStorageService {
     }
 
  /**
- * 第 10 节导出。按 100 万数据行切分，写到临时目录后原子替换对外目录。
+ * 导出按 100 万数据行切分，写到临时目录后原子替换对外目录。
  */
     public ExportResult exportCsv(String objectId, int version, String contentPath,
                                   String exportFormat, String compression) {
@@ -566,7 +566,7 @@ public class ContentStorageService {
         }
     }
 
- /** 导出 SELECT：原列 + 日期样列的 YYYYMMDD 伴随列（第 10 节导出约定）。 */
+ /** 导出 SELECT：原列 + 日期样列的 YYYYMMDD 伴随列。 */
     private String exportSelect(Connection conn, String parquetList) throws SQLException {
         List<String> columns = columnNames(conn, "SELECT * FROM read_parquet(" + parquetList + ")");
         Set<String> dateCols = new HashSet<>(dateLikeColumns(conn, "read_parquet(" + parquetList + ")"));

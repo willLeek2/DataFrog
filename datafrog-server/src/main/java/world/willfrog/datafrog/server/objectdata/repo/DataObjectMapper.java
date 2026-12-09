@@ -268,7 +268,7 @@ public interface DataObjectMapper {
             """)
     java.util.List<DataObjectRow> getByIds(@Param("ids") java.util.List<String> ids);
 
-    /** 按生成任务标识取未删除的对象行，审核登记时用来判断该任务是否已经落过对象。 */
+    /** 按生成任务标识取对象行，含已删除。审核登记用它判断该任务是否已经落过对象。 */
     @Select("""
             SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
                 owner AS "owner", visibility AS "visibility",
@@ -282,7 +282,7 @@ public interface DataObjectMapper {
                 retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
                 deleted_at AS "deletedAt"
             FROM datafrog_data_object
-            WHERE gen_task = #{genTask} AND status = 'ACTIVE'
+            WHERE gen_task = #{genTask}
             ORDER BY id
             """)
     java.util.List<DataObjectRow> listByGenTask(@Param("genTask") String genTask);

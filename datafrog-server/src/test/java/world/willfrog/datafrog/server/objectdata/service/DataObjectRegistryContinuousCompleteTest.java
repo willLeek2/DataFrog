@@ -31,6 +31,30 @@ class DataObjectRegistryContinuousCompleteTest {
         recomputeWithoutQueryingDays(null);
     }
 
+    @Test
+    void allDaysArrivedWritesLastDateAndFalseGap() {
+        recomputeWithDays(
+                List.of(day("2024-01-01", "SUCCEEDED"), day("2024-01-02", "SUCCEEDED"),
+                        day("2024-01-03", "SUCCEEDED")),
+                "2024-01-03", false);
+    }
+
+    @Test
+    void middleGapWritesLastConsecutiveDateAndTrueGap() {
+        recomputeWithDays(
+                List.of(day("2024-01-01", "SUCCEEDED"), day("2024-01-02", "PENDING"),
+                        day("2024-01-03", "SUCCEEDED")),
+                "2024-01-01", true);
+    }
+
+    @Test
+    void firstDayMissingWritesEmptyDateAndFalseGap() {
+        recomputeWithDays(
+                List.of(day("2024-01-01", "PENDING"), day("2024-01-02", "SUCCEEDED"),
+                        day("2024-01-03", "SUCCEEDED")),
+                "", false);
+    }
+
     private static void recomputeWithoutQueryingDays(String genTask) {
         DataObjectMapper objectMapper = mock(DataObjectMapper.class);
         DataObjectVersionMapper versionMapper = mock(DataObjectVersionMapper.class);
@@ -52,6 +76,36 @@ class DataObjectRegistryContinuousCompleteTest {
         registry.recomputeContinuousComplete(OBJECT_ID);
 
         verify(versionMapper).updateContinuousComplete(OBJECT_ID, 1, "", false);
+    }
+
+    private static void recomputeWithDays(List<BackfillDayMapper.DayRow> days, String expectedDate, boolean expectedGap) {
+        DataObjectMapper objectMapper = mock(DataObjectMapper.class);
+        DataObjectVersionMapper versionMapper = mock(DataObjectVersionMapper.class);
+        BackfillDayMapper dayMapper = mock(BackfillDayMapper.class);
+        when(objectMapper.getById(OBJECT_ID)).thenReturn(objectRow("task-1"));
+        when(versionMapper.getActive(OBJECT_ID)).thenReturn(activeVersion());
+        when(dayMapper.tableExists()).thenReturn(true);
+        when(dayMapper.listInCoverage("task-1", "2024-01-01", "2024-01-10")).thenReturn(days);
+        when(versionMapper.updateContinuousComplete(OBJECT_ID, 1, expectedDate, expectedGap)).thenReturn(1);
+
+        DataObjectRegistryService registry = new DataObjectRegistryService(
+                objectMapper,
+                versionMapper,
+                mock(CatalogRecordMapper.class),
+                dayMapper,
+                mock(SemanticDefinitionService.class),
+                mock(ContentStorageService.class),
+                mock(ConventionValidator.class),
+                mock(SemanticIndexService.class),
+                new SemanticIndexFailureCounter(),
+                mock(PlatformTransactionManager.class));
+        registry.recomputeContinuousComplete(OBJECT_ID);
+
+        verify(versionMapper).updateContinuousComplete(OBJECT_ID, 1, expectedDate, expectedGap);
+    }
+
+    private static BackfillDayMapper.DayRow day(String tradeDate, String status) {
+        return new BackfillDayMapper.DayRow(tradeDate, status);
     }
 
     private static BackfillDayMapper throwingDayMapper() {

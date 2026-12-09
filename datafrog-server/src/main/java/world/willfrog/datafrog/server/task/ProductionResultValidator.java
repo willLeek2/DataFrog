@@ -11,7 +11,7 @@ import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
- * 生产结果格式与质量。毫秒列按《数据规范与约定》第 4 节东八区毫秒解释。
+ * 生产结果格式与质量。毫秒列按东八区日历日的纪元毫秒解释。
  * 不为毫秒时间戳列加 YYYYMMDD 伴随列（那是日期样列导出规则，不作用在毫秒列上）。
  */
 @Component

@@ -33,7 +33,7 @@ import static io.qdrant.client.PointIdFactory.id;
  * <p>启用前的行为约束：保留策略启用之前，本执行体不删除任何
  * 内容文件——每个周期只做全量存在性核验（RETAIN 记录）；物理删除从启用那一刻起才
  * 可能发生。启用开关 {@link #POLICY_ENABLED} 与登记侧「带非空保留值直接拒绝」的第二道闸
- * （DataObjectRegistryService.register）是同一拍板的两处落点，启用后一起改。</p>
+ * （DataObjectRegistryService.register）是同一开关的两处落点，启用后一起改。</p>
  *
  * <p>单实例部署，调度不加分布式锁；如实写明：本轮只有一个实例，如果以后
  * 起了第二个实例，两份定时任务会重复删除文件（删除本身幂等，浪费与竞态是真的）。</p>
@@ -148,7 +148,7 @@ public class RetentionSweeper {
  * 到期物理清理（对象级，retention_days）：删除该对象在数据根下的整个目录（内容文件
  * 与历次导出物）、幂等再摘除一次向量点（防删除时同步摘除失败后的残留）、全部版本行
  * 标记 content_purged_at（行本身保留）、台账写 PURGED（actor=retention-sweeper）。
- * 对象行与台账记录永不物理删除——它们是出处规则的档案面。
+ * 对象行与台账记录永不物理删除——它们是删除后仍可核对的档案。
  * 删除后逐条回读核验（文件确实不存在、向量点确实不存在）写 PURGE 记录。
  */
     private void purgeDeletedObjects() {

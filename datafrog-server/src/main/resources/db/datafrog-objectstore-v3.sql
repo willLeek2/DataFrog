@@ -13,6 +13,12 @@ ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS retention_days INTEGER
 ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS version_keep_last INTEGER;
 ALTER TABLE datafrog_data_object ADD COLUMN IF NOT EXISTS deleted_at BIGINT;
 
+-- 同一生成任务最多对应一个对象行（含已删除）。空字符串与 NULL 不参与唯一约束，
+-- 手工登记可以不填生成任务编号。
+CREATE UNIQUE INDEX IF NOT EXISTS idx_df_data_object_gen_task_unique
+    ON datafrog_data_object (gen_task)
+    WHERE gen_task IS NOT NULL AND btrim(gen_task) <> '';
+
 -- 版本行加物理清理标记：物理清理只删内容文件不删行，
 -- 行上的标记就是「内容已清」的档案事实。
 ALTER TABLE datafrog_object_version ADD COLUMN IF NOT EXISTS content_purged_at BIGINT;

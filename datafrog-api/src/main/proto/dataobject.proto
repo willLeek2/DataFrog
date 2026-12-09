@@ -135,7 +135,7 @@ message SemanticRef {
 
 // 登记卡。声明类字段登记时写入；row_count、coverage_start、coverage_end、content_checksum
 // 是当前 ACTIVE 版本行的读取时投影（不落对象行，杜绝双源）。
-// shard_count 不在卡上：它是单次导出按第 10 节单文件上限现算的结果，只出现在导出应答里。
+// shard_count 不在卡上：它是单次导出按单文件上限现算的结果，只出现在导出应答里。
 message DataObjectCard {
   string id = 1;
   string name = 2;
@@ -352,7 +352,7 @@ message ExportShard {
 
 message ExportDataObjectResponse {
   ResultInfo result = 1;
- // 本次导出实际拆成的片数（按第 10 节单文件上限现算，不落登记卡）。
+ // 本次导出实际拆成的片数（按单文件上限现算，不落登记卡）。
   int32 shard_count = 2;
   repeated ExportShard shards = 3;
  // 导出内容整体的 sha256：导出分片按文件名升序拼接后计算。与版本行 content_checksum

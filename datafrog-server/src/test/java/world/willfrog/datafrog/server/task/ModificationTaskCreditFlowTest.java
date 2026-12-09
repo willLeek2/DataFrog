@@ -75,7 +75,7 @@ class ModificationTaskCreditFlowTest {
         assertEquals("AUTH_VALIDATION_UNAVAILABLE", response.errorCode());
         verify(taskMapper, never()).insert(any());
         verify(agentRunClient, never()).createRun(
-                anyString(), anyString(), anyString(), anyString(), nullable(String.class), eq(true));
+                anyString(), anyString(), anyString(), anyString(), nullable(String.class));
     }
 
     @Test
@@ -93,7 +93,7 @@ class ModificationTaskCreditFlowTest {
         assertEquals(0, terminal.getValue().getCreditSettled());
         assertEquals("CREDIT_DEBIT_TIMEOUT", response.errorCode());
         verify(agentRunClient, never()).createRun(
-                anyString(), anyString(), anyString(), anyString(), nullable(String.class), eq(true));
+                anyString(), anyString(), anyString(), anyString(), nullable(String.class));
         verify(taskMapper, never()).updateCreditSettled(anyString(), anyInt());
     }
 

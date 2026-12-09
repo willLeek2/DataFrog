@@ -81,6 +81,8 @@ public class DataObjectRegistryService {
  /** ReadObjectData 单页字节上限（1MB：请求超出取上限值）。 */
     static final int MAX_READ_PAGE_BYTES = 1024 * 1024;
 
+    private static final Pattern PART_FILE = Pattern.compile("^part-(\\d{6})\\.parquet$");
+
  /** depends_on 递归深度上限（深度到 10 仍需递归时只判那一条不通过）。 */
     private static final int MAX_DEPENDS_DEPTH = 10;
 
@@ -210,6 +212,7 @@ public class DataObjectRegistryService {
                 }
             });
         } catch (RuntimeException e) {
+            deleteUnrecordedParts(objectId);
             contentStore.deletePendingQuietly(pending);
             throw e;
         }
@@ -362,10 +365,9 @@ public class DataObjectRegistryService {
             objectMapper.markDeleted(objectId, now);
             catalogMapper.insert(objectId, CatalogAction.DELETED.name(), "system", "软删（保留策略任务前不物理删）", now);
         });
-        // 删除时同步摘除向量点：软删事务完成后调
- // deleteByObjectId；失败只记 error 日志并计入失败计数，不推翻删除事实——向量点
- // 残留由重建入口对账清理，删除本身不能被索引可用性绑架。出处规则（
- // 定稿）：删除不级联派生对象引用，对象行永久保留作墓碑；检索面消失、档案面永存。
+        // 删除时同步摘除向量点：软删事务完成后调用 deleteByObjectId。
+        // 失败只记 error 日志并计入失败计数，不推翻删除事实。
+        // 向量点残留由重建入口对账清理。删除不级联派生对象引用，对象行永久保留作墓碑。
         deleteIndexQuietly(objectId);
     }
 
@@ -757,6 +759,31 @@ public class DataObjectRegistryService {
     }
 
     /**
+     * 追加事务失败并释放行锁之后：再加锁读版本行，删除序号大于已记录 part 数的文件。
+     * 并发已经提交的更高序号会反映在版本行里，不会被删掉。
+     */
+    private void deleteUnrecordedParts(String objectId) {
+        try {
+            tx.executeWithoutResult(status -> {
+                objectMapper.lockById(objectId);
+                DataObjectVersionRow current = versionMapper.getActive(objectId);
+                if (current == null || current.contentPath() == null) {
+                    return;
+                }
+                int recorded = current.partCount();
+                for (String file : contentStore.listPartFileNames(current.contentPath())) {
+                    java.util.regex.Matcher matcher = PART_FILE.matcher(file);
+                    if (matcher.matches() && Integer.parseInt(matcher.group(1)) > recorded) {
+                        contentStore.deletePartQuietly(current.contentPath(), file);
+                    }
+                }
+            });
+        } catch (RuntimeException cleanup) {
+            log.warn("追加失败后清理未入账 part 未完成 objectId={}: {}", objectId, cleanup.getMessage());
+        }
+    }
+
+    /**
      * 查询路径惰性补算：两列都是空才重算。已经写过（含空串日期）的版本不再动。
      */
     public void recomputeContinuousCompleteIfBlank(String objectId) {
@@ -832,7 +859,7 @@ public class DataObjectRegistryService {
         }
     }
 
- /** ds_ 加 8 位十六进制小写（词表口径）；撞库重取，8 次仍撞视为异常。 */
+ /** ds_ 加 8 位十六进制小写；撞库重取，8 次仍撞视为异常。 */
     private String generateId() {
         for (int i = 0; i < 8; i++) {
             byte[] bytes = new byte[4];

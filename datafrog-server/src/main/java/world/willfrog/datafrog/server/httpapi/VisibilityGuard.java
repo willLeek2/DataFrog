@@ -8,8 +8,7 @@ import org.springframework.stereotype.Component;
  *
  * 可读：属主本人，或 visibility=public，或 source_type=system。
  * PENDING_PUBLIC 只通过属主分支可读。OWNER_VISIBLE 只对属主可读。
- * 系统对象（source_type=system）与 PUBLIC 一并计入可读；frog 决策出处 1df57f50
- * 仍待拍板这是否长期规则。列表 SQL 已包含 source_type=system。
+ * 系统对象（source_type=system）与 PUBLIC 一并计入可读。列表 SQL 已包含 source_type=system。
  *
  * 属主可写（删除、申请公开）：owner 与当前 userId 完全相等。
  * 系统对象与他人公开对象对普通用户只读。
