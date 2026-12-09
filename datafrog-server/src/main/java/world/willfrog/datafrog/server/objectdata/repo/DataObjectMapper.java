@@ -13,7 +13,7 @@ import org.apache.ibatis.annotations.Update;
 @Mapper
 public interface DataObjectMapper {
 
-    /** 枚举过滤条件：对象行条件四件（含属主等值）+ ACTIVE 版本行
+    /** 枚举过滤条件（014-data-04）：对象行条件四件（含属主等值，bob 节点 c 裁定）+ ACTIVE 版本行
      *  覆盖条件三件；断言状态过滤不在 SQL。全部留空时 rpc 层直接走 listActive（01 纯分页行为不动）。 */
     record ListFilters(String semanticName, String fieldName, String coverageScopeSubstring,
                        String coverageStartFrom, String coverageEndTo, String freshnessSince,
@@ -39,12 +39,13 @@ public interface DataObjectMapper {
             INSERT INTO datafrog_data_object (id, name, description, source_type, owner, visibility,
                 semantic_refs, coverage_scope, frequency, gen_method, gen_task, inputs, primary_key,
                 assertions, adjustment, ccy, current_version, export_format, compression, status,
-                created_at, updated_at)
+                created_at, updated_at, retention_days, version_keep_last)
             VALUES (#{o.id}, #{o.name}, #{o.description}, #{o.sourceType}, #{o.owner}, #{o.visibility},
                 CAST(#{o.semanticRefsJson} AS JSONB), #{o.coverageScope}, #{o.frequency}, #{o.genMethod},
                 #{o.genTask}, CAST(#{o.inputsJson} AS JSONB), CAST(#{o.primaryKeyJson} AS JSONB),
                 CAST(#{o.assertionsJson} AS JSONB), #{o.adjustment}, #{o.ccy}, #{o.currentVersion},
-                #{o.exportFormat}, #{o.compression}, #{o.status}, #{o.createdAt}, #{o.updatedAt})
+                #{o.exportFormat}, #{o.compression}, #{o.status}, #{o.createdAt}, #{o.updatedAt},
+                #{o.retentionDays}, #{o.versionKeepLast})
             """)
     int insert(@Param("o") DataObjectRow o);
 
@@ -57,13 +58,15 @@ public interface DataObjectMapper {
                 assertions::text AS "assertionsJson",
                 adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
                 export_format AS "exportFormat", compression AS "compression", status AS "status",
-                created_at AS "createdAt", updated_at AS "updatedAt"
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
             FROM datafrog_data_object WHERE id = #{id}
             """)
     DataObjectRow getById(@Param("id") String id);
 
-    /** 软删（保留策略任务前不物理删除，保留策略联动生命周期）。 */
-    @Update("UPDATE datafrog_data_object SET status = 'DELETED', updated_at = #{now} WHERE id = #{id}")
+    /** 软删（保留策略任务前不物理删；规范篇拍板 6 保留策略联动生命周期）。deleted_at 记软删时刻。 */
+    @Update("UPDATE datafrog_data_object SET status = 'DELETED', deleted_at = #{now}, updated_at = #{now} WHERE id = #{id}")
     int markDeleted(@Param("id") String id, @Param("now") long now);
 
     @Update("UPDATE datafrog_data_object SET current_version = #{version}, updated_at = #{now} WHERE id = #{id}")
@@ -78,13 +81,15 @@ public interface DataObjectMapper {
                 assertions::text AS "assertionsJson",
                 adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
                 export_format AS "exportFormat", compression AS "compression", status AS "status",
-                created_at AS "createdAt", updated_at AS "updatedAt"
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
             FROM datafrog_data_object WHERE status = 'ACTIVE' ORDER BY id LIMIT #{limit} OFFSET #{offset}
             """)
     java.util.List<DataObjectRow> listActive(@Param("limit") int limit, @Param("offset") int offset);
 
     /**
-     * 过滤枚举（动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
+     * 过滤枚举（014-data-04，动态 WHERE）。数据域/字段两条件走 EXISTS jsonb_array_elements(semantic_refs)
      * 取 name（挂靠的语义定义本身就是字段级语义单元，定义表没有独立字段列）；覆盖条件三件经
      * JOIN datafrog_object_version(status='ACTIVE') 下推（01 已建 partial index）。
      * 断言状态过滤不在 SQL（结论现算不落库，归 service 两段式）：调用方带断言过滤时 limit 传 null，
@@ -100,7 +105,9 @@ public interface DataObjectMapper {
                 o.assertions::text AS "assertionsJson",
                 o.adjustment AS "adjustment", o.ccy AS "ccy", o.current_version AS "currentVersion",
                 o.export_format AS "exportFormat", o.compression AS "compression", o.status AS "status",
-                o.created_at AS "createdAt", o.updated_at AS "updatedAt"
+                o.created_at AS "createdAt", o.updated_at AS "updatedAt",
+                o.retention_days AS "retentionDays", o.version_keep_last AS "versionKeepLast",
+                o.deleted_at AS "deletedAt"
             FROM datafrog_data_object o
             <if test="f.joinVersion">
                 JOIN datafrog_object_version v ON v.object_id = o.id AND v.status = 'ACTIVE'
@@ -174,8 +181,45 @@ public interface DataObjectMapper {
             """)
     long countFiltered(@Param("f") ListFilters f);
 
+    /** 软删对象分页（014-data-05 清理执行体扫描到期候选用）。 */
+    @Select("""
+            SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
+                owner AS "owner", visibility AS "visibility",
+                semantic_refs::text AS "semanticRefsJson", coverage_scope AS "coverageScope",
+                frequency AS "frequency", gen_method AS "genMethod", gen_task AS "genTask",
+                inputs::text AS "inputsJson", primary_key::text AS "primaryKeyJson",
+                assertions::text AS "assertionsJson",
+                adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
+                export_format AS "exportFormat", compression AS "compression", status AS "status",
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
+            FROM datafrog_data_object WHERE status = 'DELETED' ORDER BY id LIMIT #{limit} OFFSET #{offset}
+            """)
+    java.util.List<DataObjectRow> listDeleted(@Param("limit") int limit, @Param("offset") int offset);
+
     @Select("SELECT COUNT(*) FROM datafrog_data_object WHERE status = 'ACTIVE'")
     long countActive();
+
+    /** 按对象 id 集合批量取行（014-data-05 语义查询的回表拼接用）。 */
+    @Select("""
+            <script>
+            SELECT id AS "id", name AS "name", description AS "description", source_type AS "sourceType",
+                owner AS "owner", visibility AS "visibility",
+                semantic_refs::text AS "semanticRefsJson", coverage_scope AS "coverageScope",
+                frequency AS "frequency", gen_method AS "genMethod", gen_task AS "genTask",
+                inputs::text AS "inputsJson", primary_key::text AS "primaryKeyJson",
+                assertions::text AS "assertionsJson",
+                adjustment AS "adjustment", ccy AS "ccy", current_version AS "currentVersion",
+                export_format AS "exportFormat", compression AS "compression", status AS "status",
+                created_at AS "createdAt", updated_at AS "updatedAt",
+                retention_days AS "retentionDays", version_keep_last AS "versionKeepLast",
+                deleted_at AS "deletedAt"
+            FROM datafrog_data_object WHERE id IN
+            <foreach collection="ids" item="item" open="(" separator="," close=")">#{item}</foreach>
+            </script>
+            """)
+    java.util.List<DataObjectRow> getByIds(@Param("ids") java.util.List<String> ids);
 
     /** 表存在性检查（建表脚本可重复执行；缺失=部署链路没跑 DDL，加载器据此 fail-fast）。 */
     @Select("SELECT to_regclass('datafrog_data_object') IS NOT NULL")

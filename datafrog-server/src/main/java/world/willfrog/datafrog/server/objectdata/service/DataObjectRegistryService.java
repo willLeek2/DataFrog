@@ -15,6 +15,7 @@ import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectVersionMapper;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectVersionRow;
+import world.willfrog.datafrog.server.maintenance.SemanticIndexFailureCounter;
 import world.willfrog.datafrog.server.semanticindex.SemanticIndexService;
 
 import java.security.SecureRandom;
@@ -27,13 +28,13 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * 数据对象登记门面：生成任务与审核流程的调用入口。
+ * 数据对象登记门面：014-data-02/03 的调用入口。
  *
  * 写入次序（登记/升版）：挂靠校验→约定校验→内容先落盘（Parquet part）→元数据一个事务内落库
  * （对象行/版本行/台账）→元数据失败时尽力删掉已落盘文件。内容先行的原因：反过来会出现
  * 「有登记卡无数据」的假对象；孤儿文件可被清理，假对象会污染台账。
  *
- * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权由对外接口层负责），
+ * 台账 actor：本模块是 Dubbo 内部入口，还没有调用方身份（身份与鉴权归 014-data-06 对外接口层），
  * v1 以 owner 字段（登记）或 system（追加/升版/删除）记台账，06 接入后替换为真实调用方。
  */
 @Service
@@ -60,10 +61,13 @@ public class DataObjectRegistryService {
             String coverageStart,
             String coverageEnd,
             byte[] csvContent,
-            List<AssertionSpec> assertions) {
+            List<AssertionSpec> assertions,
+            // 保留策略两键（014-data-05 方案 D6）：null = 未设置；点头前 register 上方直接拒绝非空值。
+            Integer retentionDays,
+            Integer versionKeepLast) {
     }
 
-    /** 登记卡视图：对象行 + ACTIVE 版本行数据覆盖四项的读取时投影 + 断言汇总现算。 */
+    /** 登记卡视图：对象行 + ACTIVE 版本行数据覆盖四项的读取时投影 + 断言汇总现算（014-data-04）。 */
     public record CardView(DataObject object, long rowCount, String coverageStart, String coverageEnd,
                            String contentChecksum, AssertionStatus assertionStatus) {
     }
@@ -87,12 +91,14 @@ public class DataObjectRegistryService {
     private final ContentStorageService contentStore;
     private final ConventionValidator validator;
     private final SemanticIndexService semanticIndex;
+    private final SemanticIndexFailureCounter indexFailureCounter;
     private final TransactionTemplate tx;
 
     public DataObjectRegistryService(DataObjectMapper objectMapper, DataObjectVersionMapper versionMapper,
                                      CatalogRecordMapper catalogMapper, SemanticDefinitionService definitionService,
                                      ContentStorageService contentStore, ConventionValidator validator,
                                      SemanticIndexService semanticIndex,
+                                     SemanticIndexFailureCounter indexFailureCounter,
                                      PlatformTransactionManager transactionManager) {
         this.objectMapper = objectMapper;
         this.versionMapper = versionMapper;
@@ -101,10 +107,24 @@ public class DataObjectRegistryService {
         this.contentStore = contentStore;
         this.validator = validator;
         this.semanticIndex = semanticIndex;
+        this.indexFailureCounter = indexFailureCounter;
         this.tx = new TransactionTemplate(transactionManager);
     }
 
     public CardView register(RegisterCommand cmd) {
+        // 非正整数的非空值拒绝。保留策略未启用时，带任何非空值也拒绝。空值照收。
+        if (cmd.retentionDays() != null && cmd.retentionDays() <= 0) {
+            throw new ObjectStoreExceptions.RetentionPolicyInvalidException(
+                    "retention_days 须为正整数，收到: " + cmd.retentionDays());
+        }
+        if (cmd.versionKeepLast() != null && cmd.versionKeepLast() <= 0) {
+            throw new ObjectStoreExceptions.RetentionPolicyInvalidException(
+                    "version_keep_last 须为正整数，收到: " + cmd.versionKeepLast());
+        }
+        if (cmd.retentionDays() != null || cmd.versionKeepLast() != null) {
+            throw new ObjectStoreExceptions.RetentionPolicyInvalidException(
+                    "登记暂不接受保留策略参数 retention_days / version_keep_last");
+        }
         definitionService.requireAll(cmd.semanticRefs());
         List<String> missingInputs = new ArrayList<>();
         for (String input : cmd.inputs()) {
@@ -133,7 +153,7 @@ public class DataObjectRegistryService {
             contentStore.deleteVersionDirQuietly(contentPath);
             throw e;
         }
-        // 语义索引写入点 REGISTERED：元数据事务成功后才写向量
+        // 语义索引写入点 REGISTERED（014-data-06 方案 D6）：元数据事务成功后才写向量
         upsertIndexQuietly(id, cmd.name(), cmd.description(), cmd.owner(), cmd.visibility());
         return get(id);
     }
@@ -163,7 +183,7 @@ public class DataObjectRegistryService {
             contentStore.deletePartQuietly(active.contentPath(), part.fileName());
             throw e;
         }
-        // 追加不写语义索引：APPENDED 只动数据覆盖日期不动描述，
+        // 追加不写语义索引（014-data-06 方案 D6）：APPENDED 只动数据覆盖日期不动描述，
         // 重写向量是浪费
         return get(objectId);
     }
@@ -171,7 +191,7 @@ public class DataObjectRegistryService {
     public CardView newVersion(String objectId, String versionNote, String coverageStart, String coverageEnd,
                                byte[] csvContent) {
         if (versionNote == null || versionNote.isBlank()) {
-            throw new ObjectStoreExceptions.InvalidArgumentException("升版必须给版本说明（修正或重算）");
+            throw new ObjectStoreExceptions.InvalidArgumentException("升版必须给版本说明（修正或重算，规范篇第 9 节）");
         }
         validator.validateCoverage(coverageStart, coverageEnd);
         DataObjectRow object = requireVisible(objectId);
@@ -199,8 +219,64 @@ public class DataObjectRegistryService {
             contentStore.deleteVersionDirQuietly(contentPath);
             throw e;
         }
-        // 语义索引写入点 MODIFIED：当前升版不改名字与描述，
+        // 语义索引写入点 MODIFIED（014-data-06 方案 D6）：当前升版不改名字与描述，
         // 本次写入是同内容幂等刷新；挂在这里是为了将来出现改描述的升版路径时不用补挂点
+        upsertIndexQuietly(objectId, object.name(), object.description(), object.owner(), object.visibility());
+        return get(objectId);
+    }
+
+    /**
+     * 修改任务的升版（014-data-05 方案 D1 基准版本守卫的事务内形态，bob 2026-10-27
+     * 00c8998c 裁定）：基准版本核对在升版事务里做——事务内读当前有效版本，与任务落定的
+     * 基准版本不相等就不写新版本（ExpectedBaseSupersededException）；不在事务外预读一遍
+     * 就当核对过了。并发双登记由版本行主键 (object_id, version) 的唯一约束兜底：两个
+     * 事务同基线同时升版，后提交者撞唯一冲突失败，不会出现第二笔升版。
+     *
+     * 与 newVersion 的关系：01 契约的 CreateNewVersion 入口不动（03 与既有调用方照走
+     * newVersion）；本方法只给 05 的修改任务登记段调用，差异仅是多了事务内的基准核对。
+     */
+    public CardView newVersionFromBase(String objectId, int expectedBaseVersion, String versionNote,
+                                       String coverageStart, String coverageEnd, byte[] csvContent) {
+        if (versionNote == null || versionNote.isBlank()) {
+            throw new ObjectStoreExceptions.InvalidArgumentException("升版必须给版本说明（修正或重算，规范篇第 9 节）");
+        }
+        validator.validateCoverage(coverageStart, coverageEnd);
+        DataObjectRow object = requireVisible(objectId);
+        DataObjectVersionRow active = requireActiveVersion(objectId);
+        if (active.version() != expectedBaseVersion) {
+            throw new ObjectStoreExceptions.ExpectedBaseSupersededException(objectId, expectedBaseVersion, active.version());
+        }
+        int newVersionNo = Math.max(object.currentVersion(), active.version()) + 1;
+        if (versionMapper.get(objectId, newVersionNo) != null) {
+            throw new ObjectStoreExceptions.DuplicateVersionException(objectId, newVersionNo);
+        }
+        String contentPath = objectId + "/v" + newVersionNo;
+        ContentStorageService.StoredPart part = contentStore.writePart(contentPath, csvContent);
+        String aggregate = contentStore.contentChecksum(contentPath);
+        long now = System.currentTimeMillis();
+        try {
+            tx.executeWithoutResult(status -> {
+                // 守卫放进事务内：写版本行之前再核对一次当前有效版本仍是基准版本——
+                // 预读（方法开头）到落库之间被人升版的窗口在这里被拦住
+                DataObjectVersionRow current = requireActiveVersion(objectId);
+                if (current.version() != expectedBaseVersion) {
+                    throw new ObjectStoreExceptions.ExpectedBaseSupersededException(
+                            objectId, expectedBaseVersion, current.version());
+                }
+                versionMapper.supersede(objectId, current.version());
+                versionMapper.insert(objectId, newVersionNo, versionNote, current.version(), coverageStart,
+                        contentPath, now);
+                versionMapper.advanceWatermark(objectId, newVersionNo, Jsons.jsonScalar(part.sha256()),
+                        part.rowCount(), coverageEnd, aggregate, now);
+                objectMapper.updateCurrentVersion(objectId, newVersionNo, now);
+                catalogMapper.insert(objectId, CatalogAction.MODIFIED.name(), "system",
+                        "升版 v" + current.version() + "→v" + newVersionNo + "：" + versionNote, now);
+            });
+        } catch (RuntimeException e) {
+            contentStore.deleteVersionDirQuietly(contentPath);
+            throw e;
+        }
+        // 语义索引写入点 MODIFIED（与 newVersion 同一挂点理由）
         upsertIndexQuietly(objectId, object.name(), object.description(), object.owner(), object.visibility());
         return get(objectId);
     }
@@ -212,8 +288,11 @@ public class DataObjectRegistryService {
             objectMapper.markDeleted(objectId, now);
             catalogMapper.insert(objectId, CatalogAction.DELETED.name(), "system", "软删（保留策略任务前不物理删）", now);
         });
-        // 删除后的索引清理由删除保留策略经 SemanticIndexService.deleteByObjectId
-        // 统一处理，本条删除路径不直接调用
+        // 删除时同步摘除向量点（014-data-05 方案 D5，台账 S8 主规则）：软删事务完成后调
+        // deleteByObjectId；失败只记 error 日志并计入失败计数，不推翻删除事实——向量点
+        // 残留由重建入口对账清理（D9），删除本身不能被索引可用性绑架。出处规则（方案 D5
+        // 定稿）：删除不级联派生对象引用，对象行永久保留作墓碑；检索面消失、档案面永存。
+        deleteIndexQuietly(objectId);
     }
 
     public CardView get(String objectId) {
@@ -235,7 +314,7 @@ public class DataObjectRegistryService {
     }
 
     /**
-     * 过滤枚举（两段式）。无断言状态过滤（statusFilter=null）时走 SQL
+     * 过滤枚举（014-data-04，M1 两段式）。无断言状态过滤（statusFilter=null）时走 SQL
      * LIMIT/OFFSET 直出；有断言状态过滤时 SQL 不做 OFFSET——按其余条件取候选（按 id 序），
      * 逐对象 assertionStatusOf 现算滤完，再按 page_token 偏移量切页（token 仍是过滤后流的偏移量，
      * 不编码过滤条件）。同一请求内 depends_on 链上的对象按 object_id 记忆化，避免重复求值。
@@ -302,7 +381,7 @@ public class DataObjectRegistryService {
      * freshness 查询（M3 三种情形）。连续完整日两列由 03 写入、04 只读：
      * 两列都空→日期空、has_gap 假、note「还没有连续完整日」；日期有值且 has_gap 假→返回日期、
      * 不附补数说明；日期有值且 has_gap 真→note 说明下一轮从连续完整日的下一个开市日起补
-     * （消费方按开市日日历自算具体日，应答不带推算出的补数日）。
+     * （消费方按 01302 的开市日日历自算具体日，应答不带推算出的补数日）。
      */
     public FreshnessView freshness(String objectId) {
         requireVisible(objectId);
@@ -387,13 +466,29 @@ public class DataObjectRegistryService {
     /**
      * 语义索引写入的静默封装：元数据落库是权威事实，索引可以按台账重建，
      * 所以向量写入失败只记 error 日志留重建线索，不推翻已成功的登记或升版。
+     * 失败计数（014-data-05 方案 D9，06 审查 P2-3 遗留）在捕获处累加，经维护端点透出。
      */
     private void upsertIndexQuietly(String objectId, String name, String description,
                                     String owner, String visibility) {
         try {
             semanticIndex.upsert(objectId, name, description, owner, visibility);
         } catch (Exception e) {
+            indexFailureCounter.onWriteFailure();
             log.error("语义索引写入失败（元数据已落库不受影响，可按台账重建）objectId={}: {}",
+                    objectId, e.getMessage());
+        }
+    }
+
+    /**
+     * 删除时同步摘除向量点的静默封装（014-data-05 方案 D5）：失败只记日志并计数，
+     * 不推翻删除事实；残留点由重建入口（D9）对账清理。
+     */
+    private void deleteIndexQuietly(String objectId) {
+        try {
+            semanticIndex.deleteByObjectId(objectId);
+        } catch (Exception e) {
+            indexFailureCounter.onDeleteFailure();
+            log.error("语义索引删除失败（软删已生效，残留点由重建对账清理）objectId={}: {}",
                     objectId, e.getMessage());
         }
     }
@@ -473,7 +568,7 @@ public class DataObjectRegistryService {
      * 指定日，不代表中间没有空洞——连续性看 freshness）；row_count_at_least 比 ACTIVE 版本
      * row_count；depends_on_objects_pass 逐个依赖对象递归汇总，任一依赖非 PASS 即本条不通过
      * （环=cycle_detected、超深=depth_limit、依赖缺失=dependency_missing，均只判这一条、
-     * 同对象其余断言继续算）；未识别的类型=unknown_type。path 已含本对象。
+     * 同对象其余断言继续算）；认不出的类型=unknown_type。path 已含本对象。
      */
     private AssertionOutcome evaluate(AssertionSpec spec, DataObjectVersionRow active, Set<String> path,
                                       int depth, Map<String, AssertionStatus> memo) {
@@ -613,7 +708,7 @@ public class DataObjectRegistryService {
                 cmd.adjustment(), cmd.ccy(), 1,
                 cmd.exportFormat() == null || cmd.exportFormat().isEmpty() ? "csv" : cmd.exportFormat(),
                 cmd.compression() == null || cmd.compression().isEmpty() ? "none" : cmd.compression(),
-                "ACTIVE", now, now);
+                "ACTIVE", now, now, cmd.retentionDays(), cmd.versionKeepLast(), null);
     }
 
     private DataObject toDomain(DataObjectRow row) {
@@ -632,6 +727,6 @@ public class DataObjectRegistryService {
                 row.ccy() == null ? null
                         : world.willfrog.datafrog.server.objectdata.domain.Ccy.fromValue(row.ccy()),
                 row.currentVersion(), row.exportFormat(), row.compression(), row.status(),
-                row.createdAt(), row.updatedAt());
+                row.createdAt(), row.updatedAt(), row.retentionDays(), row.versionKeepLast());
     }
 }

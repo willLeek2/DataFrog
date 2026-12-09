@@ -134,6 +134,34 @@ public class ContentStorageService {
         deleteQuietly(versionDir(contentPath).resolve(partFile));
     }
 
+    /**
+     * 清理执行体的存在性核验（014-data-05 方案 D7）：版本目录里是否还有 parquet part。
+     * 只看存在、不读内容——核验的合同是「该留的还在」，不是「内容还能解析」。
+     */
+    public boolean hasContentFiles(String contentPath) {
+        return !listParquetFiles(versionDir(contentPath)).isEmpty();
+    }
+
+    /**
+     * 物理清理：删除对象在数据根下的整个目录（全部版本内容与历次导出物）。
+     * 保留策略未启用（frog 未点头）前清理执行体不会走到这里；失败静默——调用方（清理
+     * 执行体）随后用存在性核验把没删干净的记成 VIOLATION，不靠异常传递结果。
+     */
+    public void deleteObjectTreeQuietly(String objectId) {
+        Path objectDir = Path.of(dataRoot, objectId);
+        try (Stream<Path> s = Files.walk(objectDir)) {
+            s.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException e) {
+                    // 静默：核验记录负责把残留暴露出来
+                }
+            });
+        } catch (IOException e) {
+            // 目录不存在视为已清理
+        }
+    }
+
     /** 追加前校验：新 CSV 的列结构必须与版本首个 part 一致（追加不升版，结构变了必须升版）。 */
     public void assertSameColumns(String contentPath, byte[] csvContent) {
         List<Path> parts = listParquetFiles(versionDir(contentPath));
@@ -199,6 +227,100 @@ public class ContentStorageService {
             return in.readNBytes(length);
         } catch (IOException e) {
             throw new IllegalStateException("读 part 数据失败: " + part, e);
+        }
+    }
+
+    /**
+     * 修改任务登记段的三样最小校验（014-data-05 方案 D1）共用的一次性体检：
+     * ① CSV 能否解析（解析失败抛 ConventionViolationException）；② 是否含日期样列
+     * （dateColumns 为空即不含）；③ 覆盖起止能否算出（minDate/maxDate）。
+     * 日期样列的判定与追加路径推进覆盖日期用的是同一套抽样逻辑，两处口径不分开维护。
+     */
+    public record CsvDateOverview(long rowCount, List<String> dateColumns, String minDate, String maxDate) {
+    }
+
+    public CsvDateOverview inspectCsvDates(byte[] csvContent) {
+        Path csvTemp = writeTempCsv(csvContent);
+        try (Connection conn = duckdb()) {
+            String relation = readCsv(csvTemp);
+            long rows = queryLong(conn, "SELECT count(*) FROM " + relation);
+            List<String> dateColumns = dateLikeColumns(conn, relation);
+            String min = null;
+            String max = null;
+            for (String col : dateColumns) {
+                String lo = queryString(conn, "SELECT min(try_cast(" + ident(col) + " AS DATE))::VARCHAR FROM " + relation);
+                String hi = queryString(conn, "SELECT max(try_cast(" + ident(col) + " AS DATE))::VARCHAR FROM " + relation);
+                if (lo != null && (min == null || lo.compareTo(min) < 0)) {
+                    min = lo;
+                }
+                if (hi != null && (max == null || hi.compareTo(max) > 0)) {
+                    max = hi;
+                }
+            }
+            return new CsvDateOverview(rows, dateColumns, min, max);
+        } catch (SQLException e) {
+            throw new ConventionViolationException("CSV 内容无法解析: " + e.getMessage());
+        } finally {
+            deleteQuietly(csvTemp);
+        }
+    }
+
+    /** 按文件名升序给定的 parquet part 解表结果：列名与全字符串化的行值。 */
+    public record ParquetRows(List<String> header, List<String[]> rows) {
+    }
+
+    /**
+     * 把按文件名升序给定的 parquet part 字节逐个解成表（014-data-05 条件筛选执行段；
+     * bob 节点 c b672fb4e 裁定的读取方式）。入库 part 是 parquet 不是 CSV 文本，执行段
+     * 求值前必须经这里解表，不能按文本猜。
+     *
+     * 与写入时同一套 DuckDB：字节先落临时文件，read_parquet 读回；值经 getString 全部
+     * 字符串化（DECIMAL/DATE 等类型按 JDBC 展示形态，调用方按字符串口径求值）；列名即
+     * 写入时 CSV 表头列名（writePart 原样保留）。逐 part 解、行序拼接，不合并成一次
+     * 查询；part 间列名必须一致（追加路径写 part 前校验过同列序），不一致如实抛错。
+     */
+    public ParquetRows readParquetRows(List<byte[]> partsInOrder) {
+        Path tmpDir;
+        try {
+            tmpDir = Files.createTempDirectory("df-condfilter-");
+        } catch (IOException e) {
+            throw new IllegalStateException("创建临时目录失败: " + e.getMessage(), e);
+        }
+        try (Connection conn = duckdb()) {
+            List<String> header = null;
+            List<String[]> rows = new ArrayList<>();
+            for (int i = 0; i < partsInOrder.size(); i++) {
+                Path partFile = tmpDir.resolve(String.format("part-%06d.parquet", i + 1));
+                Files.write(partFile, partsInOrder.get(i));
+                String source = "read_parquet(" + sqlString(partFile) + ")";
+                List<String> columns = columnNames(conn, "SELECT * FROM " + source);
+                if (header == null) {
+                    header = columns;
+                } else if (!header.equals(columns)) {
+                    throw new IllegalStateException("part 之间列名不一致，无法合并求值: "
+                            + header + " vs " + columns);
+                }
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery(
+                        "SELECT * FROM " + source)) {
+                    while (rs.next()) {
+                        String[] row = new String[columns.size()];
+                        for (int c = 0; c < columns.size(); c++) {
+                            row[c] = rs.getString(c + 1);
+                        }
+                        rows.add(row);
+                    }
+                }
+            }
+            if (header == null) {
+                throw new IllegalStateException("对象没有内容文件");
+            }
+            return new ParquetRows(header, rows);
+        } catch (SQLException e) {
+            throw new IllegalStateException("parquet part 解表失败: " + e.getMessage(), e);
+        } catch (IOException e) {
+            throw new IllegalStateException("parquet part 临时文件写入失败: " + e.getMessage(), e);
+        } finally {
+            deleteTreeQuietly(tmpDir);
         }
     }
 
@@ -515,6 +637,21 @@ public class ContentStorageService {
             } catch (IOException ignored) {
                 // 临时文件清理失败不影响主流程
             }
+        }
+    }
+
+    /** 临时目录树清理（倒序删，目录不存在视为已清理）。 */
+    private static void deleteTreeQuietly(Path dir) {
+        try (Stream<Path> s = Files.walk(dir)) {
+            s.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try {
+                    Files.deleteIfExists(p);
+                } catch (IOException ignored) {
+                    // 临时文件清理失败不影响主流程
+                }
+            });
+        } catch (IOException e) {
+            // 目录不存在视为已清理
         }
     }
 
