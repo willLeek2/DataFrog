@@ -11,8 +11,8 @@ import java.time.ZoneId;
 
 /**
  * 导出触发限额：每用户每日导出触发次数上限与同一对象
- * 重复导出的最小间隔，两值热配置可调（datafrog.export.daily-limit-per-user 默认 50、
- * datafrog.export.reexport-cooldown-seconds 默认 60）。两个默认值是热配置起始值，
+ * 重复导出的最小间隔，两值热配置可调（exportDailyLimitPerUser 默认 50、
+ * exportReexportCooldownSeconds 默认 60）。两个默认值是热配置起始值，
  * 可通过热配置调整。
  *
  * 判定与计数都基于 datafrog_export_rate_ledger 流水表：触发前查表判断，通过即记一行；

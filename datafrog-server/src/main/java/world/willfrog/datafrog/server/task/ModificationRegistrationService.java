@@ -85,7 +85,7 @@ public class ModificationRegistrationService {
             }
 
  // 基准版本守卫（事务内形态）：newVersionFromBase 在升版事务里核对任务落定的
- // 基准版本仍是当前有效版本，不是就不写新版本；对象已删除/不存在在升版入口
+ // 基准版本仍是当前有效版本，不是就不写新版本；对象已删除或不存在时在升版入口
  // 一并拦住（requireVisible）。这里不做事务外的预读核对。
             DataObjectRegistryService.CardView updated = registryService.newVersionFromBase(
                     task.getBaseObjectId(), task.getBaseVersion(), task.getVersionNote(),
@@ -109,7 +109,7 @@ public class ModificationRegistrationService {
         } catch (ObjectStoreExceptions.ObjectNotFoundException e) {
             fail(task, ERR_BASE_SUPERSEDED, "基准对象已不存在或已删除（受理时存在），不升版");
         } catch (ObjectStoreExceptions.ExpectedBaseSupersededException e) {
-            // 事务内守卫命中：任务落定的基准版本已不是当前有效版本，仅这一路使用「基准版本已被替代」错误码
+            // 事务内守卫命中：任务落定的基准版本已不是当前有效版本；本分支与上方对象不存在/已删除分支均使用「基准版本已被替代」错误码
             fail(task, ERR_BASE_SUPERSEDED, e.getMessage());
         } catch (ObjectStoreExceptions.DuplicateVersionException e) {
  // 升版前预查发现目标版本号已存在（对方事务已提交后预查才跑到）：记产物登记失败，

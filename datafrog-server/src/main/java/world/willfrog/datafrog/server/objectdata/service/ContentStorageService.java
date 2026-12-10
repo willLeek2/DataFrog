@@ -459,6 +459,7 @@ public class ContentStorageService {
                 long totalRows = queryLong(conn, "SELECT count(*) FROM read_parquet(" + parquetList + ")");
                 long offset = 0;
                 int shardIndex = 0;
+                // 分片导出依赖 DuckDB 默认保持读取顺序，按相同文件序列分段 LIMIT/OFFSET
                 do {
                     shardIndex++;
                     String csvName = String.format("data-%06d.csv", shardIndex);

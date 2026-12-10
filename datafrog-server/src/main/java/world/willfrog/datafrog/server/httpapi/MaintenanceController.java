@@ -18,7 +18,7 @@ import world.willfrog.datafrog.server.semanticindex.SemanticIndexSettings;
 /**
  * 维护端点：留存核验查询、语义索引重建、索引失败计数
  * 状态。三端点共用名单鉴权（MaintenanceAccessGuard）：热配置
- * datafrog.maintenance.admin-user-ids 默认空名单=全部关闭（403 MAINTENANCE_FORBIDDEN），
+ * maintenanceAdminUserIds 默认空名单=全部关闭（403 MAINTENANCE_FORBIDDEN），
  * 生产或测试环境需要启用时经热配置组下发名单。
  *
  * 重建正在进行时重复触发回 409 REBUILD_IN_PROGRESS（进程内原子标志，单实例口径）。

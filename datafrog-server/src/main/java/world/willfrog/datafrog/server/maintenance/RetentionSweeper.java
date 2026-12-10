@@ -28,7 +28,7 @@ import static io.qdrant.client.PointIdFactory.id;
 /**
  * 到期清理与留存核验的执行体。平台第一个后台定时执行体：
  * 生成任务的状态推进特意做成惰性判定（有查询可以寄生），清理动作没有用户请求可寄生，必须
- * 主动执行，性质不同。间隔经热配置 datafrog.maintenance.sweep-interval-ms（默认六小时）。
+ * 主动执行，性质不同。间隔经热配置 maintenanceSweepIntervalMs（默认六小时）。
  *
  * <p>启用前的行为约束：保留策略启用之前，本执行体不删除任何
  * 内容文件——每个周期只做全量存在性核验（RETAIN 记录）；物理删除从启用那一刻起才
@@ -50,7 +50,7 @@ public class RetentionSweeper {
  /** 物理删除总闸：保留策略启用前保持 false（见类注释）。 */
     static final boolean POLICY_ENABLED = false;
 
- /** @Scheduled 节拍（毫秒）；真正的周期间隔看热配置 maintenance-sweep-interval-ms。 */
+ /** @Scheduled 节拍（毫秒）；真正的周期间隔看热配置 maintenanceSweepIntervalMs。 */
     private static final long TICK_MS = 60_000;
  /** 默认周期间隔：六小时。 */
     private static final long DEFAULT_SWEEP_INTERVAL_MS = 6L * 3600 * 1000;

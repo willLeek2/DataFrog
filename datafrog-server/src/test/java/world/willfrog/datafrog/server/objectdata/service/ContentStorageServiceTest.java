@@ -5,10 +5,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.BufferedReader;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.util.BitSet;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -20,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class ContentStorageServiceTest {
 
     private static final String CONTENT_PATH = "obj-1/v1";
+    private static final String SHARD_HEADER = "symbol,seq,val";
 
     @TempDir
     Path dataRoot;
@@ -258,6 +262,62 @@ class ContentStorageServiceTest {
         assertEquals("000300.SH,2026-05-29,20260529,4800.0", lines.get(1));
         assertEquals("000300.SH,20260601,20260601,4844.2556", lines.get(2));
         assertEquals("000300.SH,1782230400000,20260624,4943.0197", lines.get(3));
+    }
+
+    @Test
+    void exactlyOneMillionRowsGiveOneSlice() throws Exception {
+        assertExportSlices("obj-exact", 1_000_000, new long[]{1_000_000});
+    }
+
+    @Test
+    void oneRowBeyondOneMillionGivesTwoSlices() throws Exception {
+        assertExportSlices("obj-plus-one", 1_000_001, new long[]{1_000_000, 1});
+    }
+
+    private void assertExportSlices(String objectId, int dataRows, long[] expectedRowsPerSlice)
+            throws Exception {
+        byte[] csv = buildShardCsv(dataRows);
+        ContentStorageService.PendingPart pending = store.writePendingPart(csv);
+        store.commitPart(objectId + "/v1", pending, 1);
+
+        ContentStorageService.ExportResult export =
+                store.exportCsv(objectId, 1, objectId + "/v1", "csv", "none");
+
+        assertEquals(expectedRowsPerSlice.length, export.shards().size(), "slice count");
+        BitSet seen = new BitSet(dataRows + 1);
+        for (int i = 0; i < expectedRowsPerSlice.length; i++) {
+            Path slice = Path.of(export.exportDir()).resolve(export.shards().get(i).fileName());
+            assertEquals(expectedRowsPerSlice[i], countShardDataRows(slice, seen), "data rows in slice " + (i + 1));
+        }
+        assertEquals(dataRows, seen.cardinality(), "rows lost or duplicated across slices");
+        assertEquals(dataRows + 1, seen.nextClearBit(1), "sequence numbers must cover 1.." + dataRows);
+    }
+
+    private static byte[] buildShardCsv(int dataRows) {
+        StringBuilder sb = new StringBuilder(dataRows * 24 + 32).append(SHARD_HEADER).append('\n');
+        for (int i = 1; i <= dataRows; i++) {
+            sb.append('S').append(i % 50).append(',').append(i).append(',').append(i * 3L + 7).append('\n');
+        }
+        return sb.toString().getBytes(StandardCharsets.UTF_8);
+    }
+
+    /** 逐行读取分片：核对表头与数值列，把序号记入位图，返回数据行数。 */
+    private static long countShardDataRows(Path slice, BitSet seen) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(slice, StandardCharsets.UTF_8)) {
+            assertEquals(SHARD_HEADER, reader.readLine(), "slice header");
+            long rows = 0;
+            String line;
+            while ((line = reader.readLine()) != null) {
+                int firstComma = line.indexOf(',');
+                int secondComma = line.indexOf(',', firstComma + 1);
+                int seq = Integer.parseInt(line.substring(firstComma + 1, secondComma));
+                assertEquals(seq * 3L + 7, Long.parseLong(line.substring(secondComma + 1)), "value of row " + seq);
+                assertFalse(seen.get(seq), "duplicate row " + seq);
+                seen.set(seq);
+                rows++;
+            }
+            return rows;
+        }
     }
 
     private static long countHits(ContentStorageService.ConditionEval hit) {

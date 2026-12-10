@@ -8,7 +8,7 @@ import world.willfrog.datafrog.server.httpapi.ApiException;
 
 /**
  * 维护端点的名单鉴权：平台没有管理员角色，维护端点
- * （核验查询、索引重建、索引状态）用热配置名单 datafrog.maintenance.admin-user-ids
+ * （核验查询、索引重建、索引状态）用热配置名单 maintenanceAdminUserIds
  * （逗号分隔的用户 id 清单）控制。默认空名单 = 全部关闭（403 MAINTENANCE_FORBIDDEN），
  * 生产或测试环境需要启用时经热配置组下发名单。
  *
@@ -38,7 +38,7 @@ public class MaintenanceAccessGuard {
         }
         if (!allowed) {
             throw new ApiException(HttpStatus.FORBIDDEN, "MAINTENANCE_FORBIDDEN",
-                    "当前用户不在维护端点名单（datafrog.maintenance.admin-user-ids）");
+                    "当前用户不在维护端点名单（maintenanceAdminUserIds）");
         }
     }
 }

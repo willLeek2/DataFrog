@@ -65,9 +65,9 @@ datafrog:
   lane:
     # HTTP 入口是否绑定请求头里的流量范围编号。缺省关闭；测试环境由运维设为 true。
     entry-enabled: ${AF_LANE_ENTRY_ENABLED:false}
-  # 本地回退鉴权配置：本项为空（默认）时一切登录态判无效，
-  # 受理入口在第一跳拦下；未接入真实鉴权的环境可设为测试用户标识，任何非空 session_token 视为该用户通过。
-  # 热配置优先、本环境变量在热配置缺键时回退（见下方 config.nacos）。
+  # 运行期仅装配远程登录核验 RemoteAuthValidationClient；
+  # 本地直通类 LocalAuthValidationClient 仅在单元测试里构造，运行时不生效。
+  # 本项仅保留给本地直通类在单测里作为默认占位（热配置优先、环境变量回退）。
   auth:
     passthrough-user-id: ${DATAFROG_AUTH_PASSTHROUGH_USER_ID:}
   # 语义索引接线（server.semanticindex 包）。Qdrant 复用 alphafrog 共享实例
