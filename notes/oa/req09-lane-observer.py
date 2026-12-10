@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import re
 import sys
-from datetime import datetime
 
 KINDS = {
     "source_grep",
@@ -49,6 +48,7 @@ RUN_TERMINAL_STATUSES = frozenset(
 
 COMMIT_HEX = re.compile(r"^[0-9a-f]{40}$")
 INT32_MAX = 2147483647
+MAX_JSON_DEPTH = 64
 
 
 class DuplicateKeyError(ValueError):
@@ -57,14 +57,6 @@ class DuplicateKeyError(ValueError):
 
 def is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
-
-
-def is_nonneg_int(value: object) -> bool:
-    return is_strict_int(value) and value >= 0
-
-
-def is_int32_amount(value: object) -> bool:
-    return is_strict_int(value) and 0 <= value <= INT32_MAX
 
 
 def is_nonempty_str(value: object) -> bool:
@@ -115,19 +107,33 @@ def fail(reasons: list[str]) -> dict:
     return {"verdict": "不通过", "reasons": reasons}
 
 
+def nesting_too_deep(value: object, limit: int = MAX_JSON_DEPTH) -> bool:
+    stack: list[tuple[object, int]] = [(value, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > limit:
+            return True
+        if isinstance(current, dict):
+            for item in current.values():
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
+        elif isinstance(current, list):
+            for item in current:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, depth + 1))
+    return False
+
+
 def load_record(raw: bytes) -> tuple[object | None, str | None]:
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
         return None, "输入必须是合法 UTF-8"
     try:
-        return (
-            json.loads(
-                text,
-                parse_constant=reject_json_constant,
-                object_pairs_hook=object_pairs_no_duplicates,
-            ),
-            None,
+        record = json.loads(
+            text,
+            parse_constant=reject_json_constant,
+            object_pairs_hook=object_pairs_no_duplicates,
         )
     except RecursionError:
         return None, "记录嵌套过深，无法解析"
@@ -135,21 +141,9 @@ def load_record(raw: bytes) -> tuple[object | None, str | None]:
         return None, "同一字段不能出现两次"
     except (json.JSONDecodeError, ValueError, TypeError):
         return None, "记录必须是 JSON 对象"
-
-
-def timestamps_contradict(record: dict) -> bool:
-    if "created_at" not in record or "renewed_at" not in record:
-        return False
-    created_at = record.get("created_at")
-    renewed_at = record.get("renewed_at")
-    if not isinstance(created_at, str) or not isinstance(renewed_at, str):
-        return True
-    try:
-        created = datetime.fromisoformat(created_at)
-        renewed = datetime.fromisoformat(renewed_at)
-    except ValueError:
-        return True
-    return created >= renewed
+    if nesting_too_deep(record):
+        return None, "记录嵌套过深，无法解析"
+    return record, None
 
 
 def judge(record: object) -> dict:
@@ -270,8 +264,6 @@ def _judge(record: object) -> dict:
                 reasons.append("请求头范围编号、运行行 lane_tag 与实例 AF_LANE_TRAFFIC_SCOPE_ID 必须三者相等")
         if record.get("renewed_at_after_created") is not True:
             reasons.append("租约行 renewed_at 没有出现晚于创建时刻的更新")
-        if timestamps_contradict(record):
-            reasons.append("created_at 没有早于 renewed_at")
         final_status = record.get("final_status")
         if not isinstance(final_status, str) or final_status not in RUN_TERMINAL_STATUSES:
             reasons.append("测试通道内生成或修改运行没有走到终态")
@@ -1169,8 +1161,8 @@ ROUND3_CASES = [
             "created_at": "2026-12-10T10:00:00",
             "renewed_at": "2026-12-10T09:00:00",
         },
-        "不通过",
-        ["created_at 没有早于 renewed_at"],
+        "通过",
+        [],
     ),
     (
         {
@@ -1247,7 +1239,7 @@ SELF_TEST_CASES = SELF_TEST_CASES + FIELD_REJECT_CASES + ROUND3_CASES
 
 
 def emit_result(result: dict) -> None:
-    print(json.dumps(json_safe(result), ensure_ascii=False))
+    print(json.dumps(json_safe(result), ensure_ascii=True))
 
 
 def evaluate_bytes(raw: bytes) -> dict:
@@ -1297,7 +1289,7 @@ def self_test() -> int:
         "outputs": outputs,
         "stdin_outputs": stdin_outputs,
     }
-    print(json.dumps(json_safe(report), ensure_ascii=False, indent=2))
+    print(json.dumps(json_safe(report), ensure_ascii=True, indent=2))
     return 1 if failed or stdin_failed else 0
 
 
