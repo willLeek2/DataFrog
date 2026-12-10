@@ -1,0 +1,35 @@
+package world.willfrog.datafrog.server.maintenance;
+
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 语义索引写入与删除的失败计数。进程内两个 AtomicLong，计数点在
+ * DataObjectRegistryService 的 upsertIndexQuietly 捕获处与删除路径的 deleteIndexQuietly
+ * 捕获处各一行；查询面经维护端点 GET /maintenance/semantic-index/status 透出。
+ *
+ * 这是进程内计数，不是持久指标：进程重启清零。两处捕获都记 error 日志，计数是聚合视图。
+ */
+@Component
+public class SemanticIndexFailureCounter {
+
+    private final AtomicLong writeFailures = new AtomicLong();
+    private final AtomicLong deleteFailures = new AtomicLong();
+
+    public void onWriteFailure() {
+        writeFailures.incrementAndGet();
+    }
+
+    public void onDeleteFailure() {
+        deleteFailures.incrementAndGet();
+    }
+
+ /** status 端点的应答载荷：两计数的即时快照。 */
+    public Map<String, Long> snapshot() {
+        return Map.of(
+                "writeFailures", writeFailures.get(),
+                "deleteFailures", deleteFailures.get());
+    }
+}

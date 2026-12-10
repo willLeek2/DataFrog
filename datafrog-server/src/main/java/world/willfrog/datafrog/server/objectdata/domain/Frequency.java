@@ -1,6 +1,6 @@
 package world.willfrog.datafrog.server.objectdata.domain;
 
-/** 更新频率（规范篇第 14 节拟定词表）：daily、single_period（一次性单期）。 */
+/** 更新频率：daily、single_period（一次性单期）。 */
 public enum Frequency {
     DAILY("daily"),
     SINGLE_PERIOD("single_period");

@@ -48,16 +48,18 @@ import world.willfrog.datafrog.idl.SourceType;
 import world.willfrog.datafrog.idl.Visibility;
 import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
 import world.willfrog.datafrog.server.objectdata.repo.SemanticDefinitionRow;
+import world.willfrog.datafrog.server.objectdata.service.ArchiveFillService;
 import world.willfrog.datafrog.server.objectdata.service.ContentStorageService;
 import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 import world.willfrog.datafrog.server.objectdata.service.SemanticDefinitionService;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
 /**
- * 数据对象存储模块对外 Dubbo 入口（014-data-01）。
+ * 数据对象存储模块对外 Dubbo 入口。
  * 业务失败不在异常栈上走协议：每个应答带 ResultInfo（ok=false 时给可机读错误码与 message）。
  * 枚举换算约定：proto 枚举名小写即领域值（system、single_period、owner_visible、qfq…），
  * 唯独币种词表取值大写（CNY/HKD/USD），单独处理；proto 侧 *_UNKNOWN 统一映射为「未填」。
@@ -66,49 +68,90 @@ import java.util.Locale;
 @Service
 public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObjectServiceImplBase {
 
-    /** 缺省页大小（httpapi 引用的单一来源）。 */
+ /** 缺省页大小（httpapi 引用的单一来源）。 */
     public static final int DEFAULT_PAGE_SIZE = 20;
-    /** 页大小上限（httpapi 引用的单一来源）。 */
+ /** 页大小上限（httpapi 引用的单一来源）。 */
     public static final int MAX_PAGE_SIZE = 200;
 
     private final DataObjectRegistryService registry;
     private final SemanticDefinitionService definitions;
+    private final ArchiveFillService archiveFill;
 
-    public DataObjectServiceImpl(DataObjectRegistryService registry, SemanticDefinitionService definitions) {
+    public DataObjectServiceImpl(DataObjectRegistryService registry, SemanticDefinitionService definitions,
+                                 ArchiveFillService archiveFill) {
         this.registry = registry;
         this.definitions = definitions;
+        this.archiveFill = archiveFill;
     }
 
     @Override
     public RegisterDataObjectResponse registerDataObject(RegisterDataObjectRequest request) {
         try {
+            String source = srcValue(request.getSourceType());
+            String visibility = visValue(request.getVisibility());
+            String genMethod = genValue(request.getGenMethod());
+            byte[] csv = request.getCsvContent().toByteArray();
+            List<world.willfrog.datafrog.server.objectdata.domain.SemanticRef> refs = new ArrayList<>();
+            for (var r : request.getSemanticRefsList()) {
+                refs.add(new world.willfrog.datafrog.server.objectdata.domain.SemanticRef(r.getName(), r.getVersion()));
+            }
+            List<String> primaryKey = new ArrayList<>(request.getPrimaryKeyList());
+            String coverageScope = request.getCoverageScope();
+            String coverageStart = request.getCoverageStart();
+            String coverageEnd = request.getCoverageEnd();
+            String frequency = request.getFrequency() == Frequency.FREQUENCY_UNKNOWN
+                    ? null : freqValue(request.getFrequency());
+            if ("user".equals(source) && csv.length > 0) {
+                ArchiveFillService.CsvDefaults defaults = archiveFill.defaultsFromCsv(csv);
+                if (refs.isEmpty()) {
+                    refs = new ArrayList<>(defaults.semanticRefs());
+                }
+                if (primaryKey.isEmpty()) {
+                    primaryKey = new ArrayList<>(defaults.primaryKey());
+                }
+                if (coverageScope == null || coverageScope.isBlank()) {
+                    coverageScope = defaults.coverageScope();
+                }
+                if (coverageStart == null || coverageStart.isBlank()) {
+                    coverageStart = defaults.coverageStart();
+                }
+                if (coverageEnd == null || coverageEnd.isBlank()) {
+                    coverageEnd = defaults.coverageEnd();
+                }
+                if (frequency == null) {
+                    frequency = defaults.frequency();
+                }
+            }
+            if (frequency == null) {
+                throw new ObjectStoreExceptions.ConventionViolationException(
+                        "frequency 未声明（词表：daily | single_period）");
+            }
             var cmd = new DataObjectRegistryService.RegisterCommand(
                     request.getName(),
                     request.getDescription(),
-                    srcValue(request.getSourceType()),
+                    source,
                     request.getOwner(),
-                    visValue(request.getVisibility()),
-                    request.getSemanticRefsList().stream()
-                            .map(r -> new world.willfrog.datafrog.server.objectdata.domain.SemanticRef(
-                                    r.getName(), r.getVersion()))
-                            .toList(),
-                    request.getCoverageScope(),
-                    freqValue(request.getFrequency()),
-                    genValue(request.getGenMethod()),
+                    visibility,
+                    refs,
+                    coverageScope,
+                    frequency,
+                    genMethod,
                     request.getGenTask(),
                     request.getInputsList(),
-                    request.getPrimaryKeyList(),
+                    primaryKey,
                     adjValue(request.getAdjustment()),
                     ccyValue(request.getCcy()),
                     request.getExportFormat(),
                     request.getCompression(),
-                    request.getCoverageStart(),
-                    request.getCoverageEnd(),
-                    request.getCsvContent().toByteArray(),
+                    coverageStart,
+                    coverageEnd,
+                    csv,
                     request.getAssertionsList().stream()
                             .map(a -> new world.willfrog.datafrog.server.objectdata.domain.AssertionSpec(
                                     a.getType(), a.getDateValue(), a.getCountValue(), a.getDependsOnList()))
-                            .toList());
+                            .toList(),
+                    intZeroToNull(request.getRetentionDays()),
+                    intZeroToNull(request.getVersionKeepLast()));
             return RegisterDataObjectResponse.newBuilder()
                     .setResult(ok())
                     .setCard(toCard(registry.register(cmd)))
@@ -172,8 +215,8 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         try {
             int offset = offsetOf(request.getPageToken());
             int size = pageSizeOf(request.getPageSize());
-            // 过滤组全留空=01 纯分页行为（直查 listActive）；有任一条件走过滤面。
-            // 断言状态过滤在 service 层现算（结论不落库），token 仍是偏移量、不编码过滤条件。
+ // 过滤组全留空走 listActive（ACTIVE 且 public 或 system）；有任一条件走过滤面。
+ // 断言状态过滤在 service 层现算（结论不落库），token 仍是偏移量、不编码过滤条件。
             DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
                     request.getFilterSemanticName(),
                     request.getFilterFieldName(),
@@ -272,7 +315,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：freshness 查询（三种情形的 note 文案见 service 注释）。
+ // freshness 查询（三种情形的 note 文案见 service 注释）。
     @Override
     public GetDataObjectFreshnessResponse getDataObjectFreshness(GetDataObjectFreshnessRequest request) {
         try {
@@ -290,7 +333,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：可用性断言逐条现算详单（结果不落库）。
+ // 可用性断言逐条现算详单（结果不落库）。
     @Override
     public GetAvailabilityAssertionsResponse getAvailabilityAssertions(GetAvailabilityAssertionsRequest request) {
         try {
@@ -307,7 +350,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // 014-data-04：按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
+ // 按版本读已入库内容的一段字节（对象数据进沙箱的主通道；只读不写）。
     @Override
     public ReadObjectDataResponse readObjectData(ReadObjectDataRequest request) {
         try {
@@ -325,10 +368,15 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         }
     }
 
-    // ---- 枚举与信封换算 ----
+ // ---- 枚举与信封换算 ----
 
     private static ResultInfo ok() {
         return ResultInfo.newBuilder().setOk(true).setCode(ErrorCode.OK).build();
+    }
+
+ /** proto int32 无 null 形态：0 表示未设置（映射回 null），非 0 原样透传（负数会被服务层拒绝）。 */
+    private static Integer intZeroToNull(int value) {
+        return value == 0 ? null : value;
     }
 
     private static ResultInfo error(Exception e) {
@@ -347,6 +395,8 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
             code = ErrorCode.DUPLICATE_VERSION;
         } else if (e instanceof ObjectStoreExceptions.TablesNotReadyException) {
             code = ErrorCode.TABLES_NOT_READY;
+        } else if (e instanceof ObjectStoreExceptions.RetentionPolicyInvalidException) {
+            code = ErrorCode.RETENTION_POLICY_INVALID;
         } else if (e instanceof ObjectStoreExceptions.InvalidArgumentException
                 || e instanceof IllegalArgumentException) {
             code = ErrorCode.INVALID_ARGUMENT;
@@ -381,7 +431,10 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
                 .setCoverageStart(view.coverageStart() == null ? "" : view.coverageStart())
                 .setCoverageEnd(view.coverageEnd() == null ? "" : view.coverageEnd())
                 .setContentChecksum(view.contentChecksum() == null ? "" : view.contentChecksum())
-                .setAssertionStatus(statusValue(view.assertionStatus()));
+                .setAssertionStatus(statusValue(view.assertionStatus()))
+ // 保留策略两键：proto int32 无 null 形态，0 = 未设置。
+                .setRetentionDays(o.retentionDays() == null ? 0 : o.retentionDays())
+                .setVersionKeepLast(o.versionKeepLast() == null ? 0 : o.versionKeepLast());
         for (var ref : o.semanticRefs()) {
             b.addSemanticRefs(SemanticRef.newBuilder().setName(ref.name()).setVersion(ref.version()));
         }
@@ -394,7 +447,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return b.build();
     }
 
-    /** 断言详单：spec 原样带回（登记什么回什么，认不出的类型也原样展示），actual 给实际值对照。 */
+ /** 断言详单：spec 原样带回（登记什么回什么，未识别的类型也原样展示），actual 给实际值对照。 */
     private static AssertionDetail toAssertionDetail(DataObjectRegistryService.AssertionOutcome outcome) {
         world.willfrog.datafrog.server.objectdata.domain.AssertionSpec spec = outcome.spec();
         AssertionDetail.Builder b = AssertionDetail.newBuilder()
@@ -409,14 +462,14 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return b.build();
     }
 
-    /** 断言状态：proto → 领域同名换算；过滤参数的 *_UNKNOWN 表示不加该条件，统一映射为 null。 */
+ /** 断言状态：proto → 领域同名换算；过滤参数的 *_UNKNOWN 表示不加该条件，统一映射为 null。 */
     private static world.willfrog.datafrog.server.objectdata.domain.AssertionStatus statusFilterOf(AssertionStatus v) {
         return v == AssertionStatus.ASSERTION_STATUS_UNKNOWN
                 ? null
                 : world.willfrog.datafrog.server.objectdata.domain.AssertionStatus.valueOf(v.name());
     }
 
-    /** 断言状态：领域 → proto 同名换算（应答侧始终有值，*_UNKNOWN 不会出现）。 */
+ /** 断言状态：领域 → proto 同名换算（应答侧始终有值，*_UNKNOWN 不会出现）。 */
     private static AssertionStatus statusValue(world.willfrog.datafrog.server.objectdata.domain.AssertionStatus v) {
         return v == null ? AssertionStatus.ASSERTION_STATUS_UNKNOWN : AssertionStatus.valueOf(v.name());
     }
@@ -436,24 +489,24 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
                 .build();
     }
 
-    // source_type 同为库侧非空列（bob 261028 补漏：与 visibility/frequency/gen_method 同一类，
-    // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不动）。
+ // source_type 同为库侧非空列（与 visibility/frequency/gen_method 同一类，
+ // 未声明时同样按约定违例拒绝，词表 system | user；adjustment/ccy 两列允许空、保持未声明为空不变）。
     private static String srcValue(SourceType v) {
         if (v == SourceType.SOURCE_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "source_type 未声明（词表：system | user，见规范篇第 14 节）");
+                    "source_type 未声明（词表：system | user）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
 
-    // 014-data-04 泳道实测修：枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL，
-    // 此前未声明（proto3 默认 UNKNOWN）映射成 null 一路进 INSERT，炸成 INTERNAL+SQL 原文——
-    // 调用方既拿不到可读错误码，也不知道缺了哪个声明。改成 fail-closed：未声明按约定违例拒绝，
-    // 错误信息点名缺的字段与词表（规范篇第 14 节）。
+ // 枚举声明字段（visibility/frequency/gen_method）在库里全部 NOT NULL：
+ // 未声明（proto3 默认 UNKNOWN）会映射成 null 进入 INSERT 并以底层 SQL 错误暴露，
+ // 调用方拿不到可读错误码，也不知道缺了哪个声明，所以按 fail-closed 处理：未声明按约定违例拒绝，
+ // 错误信息点名缺的字段与词表。
     private static String visValue(Visibility v) {
         if (v == Visibility.VISIBILITY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "visibility 未声明（词表：private | owner_visible，见规范篇第 14 节）");
+                    "visibility 未声明（词表：private | owner_visible | public | pending_public）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
@@ -461,7 +514,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
     private static String freqValue(Frequency v) {
         if (v == Frequency.FREQUENCY_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "frequency 未声明（词表：daily | single_period，见规范篇第 14 节）");
+                    "frequency 未声明（词表：daily | single_period）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
@@ -469,7 +522,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
     private static String genValue(GenMethod v) {
         if (v == GenMethod.GEN_METHOD_UNKNOWN) {
             throw new ObjectStoreExceptions.ConventionViolationException(
-                    "gen_method 未声明（词表：fetch | indicator | agent，见规范篇第 14 节）");
+                    "gen_method 未声明（词表：fetch | indicator | agent）");
         }
         return v.name().toLowerCase(Locale.ROOT);
     }
@@ -478,7 +531,7 @@ public class DataObjectServiceImpl extends DubboDataObjectServiceTriple.DataObje
         return v == Adjustment.ADJUSTMENT_UNKNOWN ? null : v.name().toLowerCase(Locale.ROOT);
     }
 
-    /** 词表口径币种取值大写（CNY/HKD/USD）。 */
+ /** 币种取值大写（CNY/HKD/USD）。 */
     private static String ccyValue(Ccy v) {
         return v == Ccy.CCY_UNKNOWN ? null : v.name();
     }

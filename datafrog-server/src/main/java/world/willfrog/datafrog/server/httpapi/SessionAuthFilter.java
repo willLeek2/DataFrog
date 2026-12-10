@@ -1,5 +1,7 @@
 package world.willfrog.datafrog.server.httpapi;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -14,7 +16,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 
 /**
- * 登录态过滤器（014-data-06）：拦 /api/data-platform/v1/** 的全部请求。
+ * 登录态过滤器：拦 /api/data-platform/v1/** 的全部请求。
  *
  * 取 token 的口径与主仓库 frontend 的 JwtAuthFilter 对齐：优先
  * Authorization: Bearer &lt;token&gt; 头，其次 ?token= 查询参数，不读 cookie。
@@ -22,11 +24,13 @@ import java.io.IOException;
  * 不通过（或根本没带 token）直接回 401 problem+json，不往下走——
  * 控制器因此可以假定前缀内的请求必然带着登录态。
  *
- * 过滤器按路径前缀生效：03/04/05 将来的端点落在同一前缀下即自动被覆盖，
- * 本轮不为它们建控制器，也无需改这里。
+ * 过滤器按路径前缀生效：同一前缀下后续端点自动被覆盖，
+ * 这些端点不在此建控制器，这里无需调整。
  */
 @Component
 public class SessionAuthFilter extends OncePerRequestFilter {
+
+    private static final Logger log = LoggerFactory.getLogger(SessionAuthFilter.class);
 
     /** 对外路径前缀：边缘反向代理按此前缀把数据平台请求送到本端口（见 application.yml 注释）。 */
     static final String API_PREFIX = "/api/data-platform/v1";
@@ -54,7 +58,16 @@ public class SessionAuthFilter extends OncePerRequestFilter {
                     "缺少登录态凭证（Authorization: Bearer <token> 或查询参数 token）"));
             return;
         }
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(token);
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = authValidationClient.validate(token);
+        } catch (Exception e) {
+            // 过滤器在 MVC 之前执行，远程校验超时或运行时失败不会进 GlobalExceptionHandler。
+            log.warn("auth validation did not respond: err={}", e.toString());
+            problemResponses.writeTo(response, problemResponses.build(HttpStatus.SERVICE_UNAVAILABLE,
+                    "AUTH_VALIDATION_UNAVAILABLE", "登录态校验服务暂不可用"));
+            return;
+        }
         if (!auth.isValid()) {
             problemResponses.writeTo(response, problemResponses.build(HttpStatus.UNAUTHORIZED, "UNAUTHORIZED",
                     "登录态校验未通过: " + (auth.getMessage() == null ? "unknown" : auth.getMessage())));

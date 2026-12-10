@@ -16,7 +16,7 @@ import java.util.regex.Pattern;
  * <p>用于将配置 JSON 中的环境变量占位符替换为实际值，
  * 避免在 Nacos 配置里直接存放密钥类敏感信息。</p>
  *
- * <p>014-data-06 自 alphafrog common 模块同名类复制（多项目约定：先复制、不急着公共化）。
+ * <p>自 alphafrog common 模块同名类独立维护一份副本。
  * 原版还带有 fastjson2 的 JSONObject/JSONArray 两个重载，DataFrog 不依赖 fastjson2，
  * 这两个重载未一并复制；POJO 与 Map 路径行为与原版一致。</p>
  */

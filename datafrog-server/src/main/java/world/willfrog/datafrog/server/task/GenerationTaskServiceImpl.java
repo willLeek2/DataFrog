@@ -1,12 +1,16 @@
 package world.willfrog.datafrog.server.task;
 
+import com.google.protobuf.ListValue;
 import com.google.protobuf.Struct;
+import com.google.protobuf.Value;
 import com.google.protobuf.util.JsonFormat;
 import org.apache.dubbo.config.annotation.DubboService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
+import world.willfrog.alphafrogmicro.agent.idl.AgentArtifactMessage;
 import world.willfrog.alphafrogmicro.agent.idl.AgentRunMessage;
 import world.willfrog.alphafrogmicro.agent.idl.AgentRunStatusMessage;
 import world.willfrog.datafrog.idl.CreateGenerationTaskRequest;
@@ -18,13 +22,25 @@ import world.willfrog.datafrog.idl.GetGenerationTaskResponse;
 import world.willfrog.datafrog.server.client.AgentRunClient;
 import world.willfrog.datafrog.server.client.AuthValidationClient;
 import world.willfrog.datafrog.server.client.CreditClient;
+import world.willfrog.datafrog.server.objectdata.domain.SemanticRef;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectMapper;
+import world.willfrog.datafrog.server.objectdata.repo.DataObjectRow;
+import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryService;
+import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 /**
- * 生成任务受理与受控运行（014-data-02）。
+ * 生成任务受理与受控运行。
  *
- * create 处理顺序（方案 v2 经 wang 审查修订，CR 一轮后调整）：登录态校验 → 规格解析校验 →
+ * create 处理顺序：登录态校验 → 规格解析校验 →
  * 幂等去重（排在余额校验前：余额是否足够是创建那一刻的判断，不该挡合法重试）→ 余额校验 →
  * 写任务表（ACCEPTED）→ 预扣记录 → 拉起受控运行（成功置 RUNNING，未拉起置 FAILED 并全额回补）。
  * 同对象互斥由部分唯一索引承载：插入冲突时先对阻塞任务做一次惰性推进再重试一次，
@@ -41,12 +57,9 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(GenerationTaskServiceImpl.class);
 
-    // 受理参数写为常量（本期不接热配置；预留配置键 datafrog.task.*，接入热配置时平移）。
-    /** 附加费：拍板口径「每次生产除推理费用外额外加 3 到 5 美分」取上限，积分与美分换算比例待 frog 定。 */
-    static final int SURCHARGE_CREDITS = 5;
-    /** 推理费预估下限，用于受理时预扣；具体数值是开放项，待 frog 定积分口径后调整。 */
-    static final int INFERENCE_FLOOR_CREDITS = 20;
-    static final int PRECHARGE_CREDITS = INFERENCE_FLOOR_CREDITS + SURCHARGE_CREDITS;
+    // 受理参数写为常量（预留配置键 datafrog.task.*，接入热配置时平移）。
+    static final int SURCHARGE_CREDITS = TaskCreditSupport.SURCHARGE_CREDITS;
+    static final int PRECHARGE_CREDITS = TaskCreditSupport.PRECHARGE_CREDITS;
     /** ACCEPTED 态任务的拉起宽限：超过此时长仍未写 run_id 视为创建途中进程死亡，惰性置失败终态并回补。 */
     static final long LAUNCH_GRACE_SECONDS = 120;
 
@@ -61,28 +74,90 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     private static final String ERR_RUN_FAILED = "GENERATION_RUN_FAILED";
     private static final String ERR_TASK_TIMEOUT = "TASK_TIMEOUT";
     private static final String ERR_TASK_NOT_FOUND = "TASK_NOT_FOUND";
-    /** 后端故障（读余额、读运行状态等基础设施错误），与业务拒绝分开（wang CR 口径第 2 条）。 */
+    /** 后端故障（读余额、读运行状态等基础设施错误），与业务拒绝分开。 */
     private static final String ERR_INTERNAL = "INTERNAL";
+    private static final String ERR_AUTH_UNAVAILABLE = "AUTH_VALIDATION_UNAVAILABLE";
+    private static final String ERR_PRODUCT_INVALID = "GENERATION_PRODUCT_INVALID";
+    private static final String ERR_REGISTRATION_FAILED = "GENERATION_REGISTRATION_FAILED";
+    private static final String ARTIFACT_TYPE_RUN_OUTPUT = "run_output";
+    private static final ZoneId EAST_EIGHT = ZoneId.of("Asia/Shanghai");
+    private static final Pattern ISO_DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern MS_HEADER = Pattern.compile(".*(时间戳|_ms|毫秒|timestamp).*", Pattern.CASE_INSENSITIVE);
+    private static final Pattern DATE_HEADER = Pattern.compile(".*(日期|date|trade_date|交易日).*", Pattern.CASE_INSENSITIVE);
 
-    private final AuthValidationClient authValidationClient;
+    private final TaskCreditSupport taskCreditSupport;
     private final CreditClient creditClient;
     private final AgentRunClient agentRunClient;
     private final GenerationTaskMapper taskMapper;
+    private final ProductionResultValidator productionResultValidator;
+    private final GenerationProductStore generationProductStore;
+    private final DataObjectRegistryService registryService;
+    private final DataObjectMapper dataObjectMapper;
 
     public GenerationTaskServiceImpl(AuthValidationClient authValidationClient,
                                      CreditClient creditClient,
                                      AgentRunClient agentRunClient,
-                                     GenerationTaskMapper taskMapper) {
-        this.authValidationClient = authValidationClient;
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService) {
+        this(new TaskCreditSupport(authValidationClient, creditClient, agentRunClient),
+                creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, null);
+    }
+
+    public GenerationTaskServiceImpl(AuthValidationClient authValidationClient,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService,
+                                     DataObjectMapper dataObjectMapper) {
+        this(new TaskCreditSupport(authValidationClient, creditClient, agentRunClient),
+                creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, dataObjectMapper);
+    }
+
+    public GenerationTaskServiceImpl(TaskCreditSupport taskCreditSupport,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService) {
+        this(taskCreditSupport, creditClient, agentRunClient, taskMapper, productionResultValidator,
+                generationProductStore, registryService, null);
+    }
+
+    @Autowired
+    public GenerationTaskServiceImpl(TaskCreditSupport taskCreditSupport,
+                                     CreditClient creditClient,
+                                     AgentRunClient agentRunClient,
+                                     GenerationTaskMapper taskMapper,
+                                     ProductionResultValidator productionResultValidator,
+                                     GenerationProductStore generationProductStore,
+                                     DataObjectRegistryService registryService,
+                                     DataObjectMapper dataObjectMapper) {
+        this.taskCreditSupport = taskCreditSupport;
         this.creditClient = creditClient;
         this.agentRunClient = agentRunClient;
         this.taskMapper = taskMapper;
+        this.productionResultValidator = productionResultValidator;
+        this.generationProductStore = generationProductStore;
+        this.registryService = registryService;
+        this.dataObjectMapper = dataObjectMapper;
     }
 
     @Override
     public CreateGenerationTaskResponse createGenerationTask(CreateGenerationTaskRequest request) {
         // 第一跳：登录态校验。createRun 服务端不校验调用方身份，防伪造责任在本服务这一侧。
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(request.getSessionToken());
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = taskCreditSupport.validateSession(request.getSessionToken());
+        } catch (TaskCreditSupport.AuthUnavailableException e) {
+            return createError(ERR_AUTH_UNAVAILABLE, "auth validation did not respond");
+        }
         if (!auth.isValid()) {
             return createError(ERR_UNAUTHENTICATED, "session token invalid: " + auth.getMessage());
         }
@@ -116,8 +191,8 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                     "spec_json.timeout_seconds must be an integer in [" + MIN_TIMEOUT_SECONDS + ", " + MAX_TIMEOUT_SECONDS + "]");
         }
 
-        // 可选 model 键（frog 2026-10-26：测试尽量用便宜模型）：透传为 createRun 的
-        // stage_config_json，按阶段覆盖服务端默认模型；只写模型名，endpoint 沿用服务端默认。
+        // 可选 model 键：透传为 createRun 的 stage_config_json，按阶段覆盖服务端默认模型；
+        // 只写模型名，endpoint 沿用服务端默认。规格可以填写费用较低的模型，供测试降低消耗。
         String stageConfigJson = null;
         if (spec.getFieldsMap().containsKey("model")) {
             String model = spec.getFieldsOrThrow("model").getStringValue();
@@ -169,12 +244,15 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
             // conflict 为空表示惰性推进后重试插入已成功，继续走预扣与拉起运行。
         }
 
-        // 预扣（本地直通期间只记录意图，字段照常流转）。
-        creditClient.debit(userId, PRECHARGE_CREDITS, task.getId());
+        CreateGenerationTaskResponse debitFailed = debitOrMarkFailed(task, userId);
+        if (debitFailed != null) {
+            return debitFailed;
+        }
 
         // 拉起受控运行；幂等键填任务编号，防止重试造成重复运行。
         try {
-            AgentRunMessage run = agentRunClient.createRun(userId, instruction, request.getSpecJson(), task.getId(), stageConfigJson);
+            AgentRunMessage run = taskCreditSupport.createRun(userId, instruction, request.getSpecJson(),
+                    task.getId(), stageConfigJson);
             taskMapper.updateRunning(task.getId(), GenerationTaskStateMachine.RUNNING, run.getId());
             return CreateGenerationTaskResponse.newBuilder()
                     .setTaskId(task.getId())
@@ -276,12 +354,17 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 
     @Override
     public GetGenerationTaskResponse getGenerationTask(GetGenerationTaskRequest request) {
-        AuthValidationClient.AuthValidationResult auth = authValidationClient.validate(request.getSessionToken());
+        AuthValidationClient.AuthValidationResult auth;
+        try {
+            auth = taskCreditSupport.validateSession(request.getSessionToken());
+        } catch (TaskCreditSupport.AuthUnavailableException e) {
+            return getQueryError(ERR_INTERNAL, "auth validation did not respond");
+        }
         if (!auth.isValid()) {
             return getQueryError(ERR_UNAUTHENTICATED, "session token invalid: " + auth.getMessage());
         }
         GenerationTaskEntity task = taskMapper.findById(request.getTaskId());
-        // 属主校验：任务只对本主可见，查别人的任务与查不存在的任务同一应答（wang CR 建议第 1 条）。
+        // 属主校验：任务只对本主可见，查别人的任务与查不存在的任务同一应答。
         if (task == null || !auth.getUserId().equals(task.getUserId())) {
             return getQueryError(ERR_TASK_NOT_FOUND, "task not found: " + request.getTaskId());
         }
@@ -323,20 +406,32 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
     }
 
     /**
-     * 按运行实态给 RUNNING 任务置终态并结算（结算三档，拍板事项第 6 条「按已消耗结算」）：
-     * 运行成功（COMPLETED/PARTIAL）实结 = 已消耗 + 附加费；运行失败按已消耗实结；
+     * 按运行实态给 RUNNING 任务置终态并结算（结算三档，按已消耗结算）：
+     * 运行成功且产物全部校验通过时实结 = 已消耗 + 附加费；运行失败、部分成功或产物未过校验按已消耗实结；
      * 超规格时限置 TASK_TIMEOUT，按状态摘要里已消耗实结，并尽力取消运行（不再继续烧积分）。
      * 已消耗的权威源是 getStatus 返回的 total_credits_consumed，与主仓库结算管线同源；
      * 不用 getRunCost（货币口径不是积分）。运行仍在进行且未超时则不动作。
+     * COMPLETED/PARTIAL 会先拉取附件、用 ProductionResultValidator 校验并写入 GenerationProductStore，
+     * 批准前不调用对象登记。
      */
     private void settleByRunStatus(GenerationTaskEntity task, AgentRunStatusMessage runStatus) {
         int consumed = runStatus.getTotalCreditsConsumed();
         String runState = runStatus.getStatus();
         if ("COMPLETED".equals(runState) || "PARTIAL".equals(runState)) {
-            finalizeTerminal(task, GenerationTaskStateMachine.SUCCEEDED, null, null, runStatus, consumed + SURCHARGE_CREDITS);
+            ProductIngestResult ingest = ingestRunProducts(task);
+            if ("COMPLETED".equals(runState) && ingest.cleanSuccess()) {
+                finalizeTerminal(task, GenerationTaskStateMachine.SUCCEEDED, null, null, runStatus,
+                        consumed + SURCHARGE_CREDITS, false);
+            } else if (ingest.validatedCount() > 0) {
+                finalizeTerminal(task, GenerationTaskStateMachine.FAILED_INCOMPLETE, ERR_PRODUCT_INVALID,
+                        productIncompleteMessage(runState, ingest), runStatus, consumed, true);
+            } else {
+                finalizeTerminal(task, GenerationTaskStateMachine.FAILED, ERR_PRODUCT_INVALID,
+                        productIncompleteMessage(runState, ingest), runStatus, consumed, true);
+            }
         } else if ("FAILED".equals(runState) || "CANCELED".equals(runState) || "EXPIRED".equals(runState)) {
             finalizeTerminal(task, GenerationTaskStateMachine.FAILED, ERR_RUN_FAILED,
-                    "agent run terminated with status " + runState, runStatus, consumed);
+                    "agent run terminated with status " + runState, runStatus, consumed, false);
         } else if (isTaskTimedOut(task)) {
             // 先取消运行再置终态：任务置终后平台不再结算，不能让运行继续烧积分。
             // 取消是尽力动作，失败记日志不阻塞置终（运行侧还有 EXPIRED 机制）。
@@ -347,35 +442,89 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
                         task.getId(), task.getRunId(), e.toString());
             }
             finalizeTerminal(task, GenerationTaskStateMachine.FAILED, ERR_TASK_TIMEOUT,
-                    "run exceeded spec timeout", runStatus, consumed);
+                    "run exceeded spec timeout", runStatus, consumed, false);
         }
     }
 
     /**
-     * 写终态并记录结算意图；回补金额 = 预扣 - 实结，由 CreditClient 结算时一并记录。
-     * updateTerminal 带非终态守卫，并发惰性推进只有一个能写上；写不上的跳过结算，防止重复 settle。
+     * 先核对状态迁移，再把「标终态、结算、成功才写实结」交给支撑类。
      */
     private void finalizeTerminal(GenerationTaskEntity task, String status, String errorCode, String errorMessage,
                                   AgentRunStatusMessage runStatus, int settledCredits) {
+        finalizeTerminal(task, status, errorCode, errorMessage, runStatus, settledCredits, false);
+    }
+
+    private void finalizeTerminal(GenerationTaskEntity task, String status, String errorCode, String errorMessage,
+                                  AgentRunStatusMessage runStatus, int settledCredits, boolean incomplete) {
         if (!GenerationTaskStateMachine.canTransition(task.getStatus(), status)) {
             log.warn("illegal transition skipped: task={} from={} to={}", task.getId(), task.getStatus(), status);
             return;
         }
-        task.setStatus(status);
-        if (runStatus != null) {
-            task.setRunId(runStatus.getId());
+        int charged = task.getCreditCharged() == null ? 0 : task.getCreditCharged();
+        String runId = runStatus == null ? null : runStatus.getId();
+        taskCreditSupport.markTerminalThenSettle(new GenerationTerminalWriter(task),
+                task.getUserId(), task.getId(), charged, settledCredits,
+                status, runId, errorCode, errorMessage, incomplete);
+    }
+
+    /**
+     * 预扣失败或无响应时把已插入的任务标成 FAILED，不拉起运行，也不调用结算。
+     */
+    private CreateGenerationTaskResponse debitOrMarkFailed(GenerationTaskEntity task, String userId) {
+        CreditClient.CreditChangeResult debitResult =
+                taskCreditSupport.debit(userId, PRECHARGE_CREDITS, task.getId());
+        if (debitResult != null && debitResult.isOk()) {
+            return null;
         }
-        task.setErrorCode(errorCode);
-        task.setErrorMessage(errorMessage);
-        task.setCreditSettled(settledCredits);
-        task.setFinishedAt(GenerationTaskStateMachine.nowUtc());
-        int updated = taskMapper.updateTerminal(task);
-        if (updated == 0) {
-            log.info("terminal update lost to concurrent finalization, settle skipped: task={} to={}", task.getId(), status);
+        String code = TaskCreditSupport.mapDebitFailureCode(debitResult);
+        String message = debitResult == null ? "credit debit failed" : debitResult.getMessage();
+        failWithoutSettle(task, code, message);
+        return CreateGenerationTaskResponse.newBuilder()
+                .setTaskId(task.getId())
+                .setStatus(GenerationTaskStatus.FAILED)
+                .setErrorCode(code)
+                .setErrorMessage(message)
+                .build();
+    }
+
+    private void failWithoutSettle(GenerationTaskEntity task, String errorCode, String errorMessage) {
+        if (!GenerationTaskStateMachine.canTransition(task.getStatus(), GenerationTaskStateMachine.FAILED)) {
+            log.warn("illegal transition skipped: task={} from={} to={}",
+                    task.getId(), task.getStatus(), GenerationTaskStateMachine.FAILED);
             return;
         }
-        creditClient.settle(task.getUserId(),
-                task.getCreditCharged() == null ? 0 : task.getCreditCharged(), settledCredits, task.getId());
+        taskCreditSupport.markFailedWithoutSettle(new GenerationTerminalWriter(task),
+                GenerationTaskStateMachine.FAILED, errorCode, errorMessage);
+    }
+
+    /** 生成任务表的终态写入：字段落到 GenerationTaskMapper。 */
+    private final class GenerationTerminalWriter implements TaskCreditSupport.TerminalWriter {
+        private final GenerationTaskEntity task;
+
+        private GenerationTerminalWriter(GenerationTaskEntity task) {
+            this.task = task;
+        }
+
+        @Override
+        public int updateTerminal(String status, String runId, String errorCode, String errorMessage,
+                                  boolean incomplete) {
+            task.setStatus(status);
+            if (runId != null) {
+                task.setRunId(runId);
+            }
+            task.setIncomplete(incomplete);
+            task.setErrorCode(errorCode);
+            task.setErrorMessage(errorMessage);
+            task.setCreditSettled(0);
+            task.setFinishedAt(GenerationTaskStateMachine.nowUtc());
+            return taskMapper.updateTerminal(task);
+        }
+
+        @Override
+        public void updateCreditSettled(String taskId, int amount) {
+            taskMapper.updateCreditSettled(taskId, amount);
+            task.setCreditSettled(amount);
+        }
     }
 
     private boolean isRunTerminal(String runStatus) {
@@ -394,6 +543,321 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
         } catch (Exception e) {
             return false;
         }
+    }
+
+    /**
+     * 管理员审核。APPROVE 把校验通过的产物登记为属主私有对象；REJECT 保持任务终态、不登记。
+     * 第一次 APPROVE 登记完成后，后续 APPROVE 或 REJECT 都返回已登记对象的编号，不再重复登记。
+     * 尚未登记时 REJECT 不写对象，之后仍可 APPROVE。登录与管理员名单由 HTTP 层先做。
+     */
+    public ReviewGenerationTaskResponse reviewGenerationTask(String taskId, String decision) {
+        GenerationTaskEntity task = taskMapper.findById(taskId);
+        if (task == null) {
+            return reviewError(ERR_TASK_NOT_FOUND, "task not found: " + taskId);
+        }
+        if (!GenerationTaskStateMachine.isTerminal(task.getStatus())) {
+            return reviewError(ERR_IN_PROGRESS, "generation task is not terminal: " + task.getStatus());
+        }
+        String normalized = decision == null ? "" : decision.trim().toUpperCase(Locale.ROOT);
+        if (!"APPROVE".equals(normalized) && !"REJECT".equals(normalized)) {
+            return reviewError(ERR_INVALID_SPEC, "decision must be APPROVE or REJECT");
+        }
+        List<DataObjectRow> registered = dataObjectMapper.listByGenTask(task.getId());
+        if (registered != null && !registered.isEmpty()) {
+            String objectId = registered.get(0).id() == null ? "" : registered.get(0).id();
+            return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), normalized, objectId, "", "");
+        }
+        if ("REJECT".equals(normalized)) {
+            return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), "REJECT", "", "", "");
+        }
+        List<GenerationProductEntity> validated = generationProductStore.listValidated(task.getId());
+        if (validated.isEmpty()) {
+            return reviewError(ERR_PRODUCT_INVALID, "no validated generation product to register");
+        }
+        byte[] csv = generationProductStore.concatValidatedCsv(task.getId());
+        if (csv == null || csv.length == 0) {
+            return reviewError(ERR_PRODUCT_INVALID, "validated generation product is empty");
+        }
+        DataObjectRegistryService.RegisterCommand cmd;
+        try {
+            cmd = buildRegisterCommand(task, csv);
+        } catch (IllegalArgumentException e) {
+            return reviewError(ERR_INVALID_SPEC, e.getMessage());
+        }
+        try {
+            DataObjectRegistryService.CardView card = registryService.register(cmd);
+            String objectId = card == null || card.object() == null ? "" : card.object().id();
+            return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), "APPROVE", objectId, "", "");
+        } catch (ObjectStoreExceptions.ConventionViolationException e) {
+            return reviewError(ERR_INVALID_SPEC, e.getMessage());
+        } catch (ObjectStoreExceptions.InvalidArgumentException e) {
+            return reviewError(ERR_INVALID_SPEC, e.getMessage());
+        } catch (Exception e) {
+            List<DataObjectRow> afterConflict = dataObjectMapper.listByGenTask(task.getId());
+            if (afterConflict != null && !afterConflict.isEmpty()) {
+                String objectId = afterConflict.get(0).id() == null ? "" : afterConflict.get(0).id();
+                return new ReviewGenerationTaskResponse(task.getId(), task.getStatus(), normalized, objectId, "", "");
+            }
+            log.warn("generation review register failed: task={} err={}", task.getId(), e.toString());
+            return reviewError(ERR_REGISTRATION_FAILED, "register failed: " + e.getMessage());
+        }
+    }
+
+    public record ReviewGenerationTaskResponse(String taskId, String status, String decision, String objectId,
+                                               String errorCode, String errorMessage) {
+    }
+
+    private static ReviewGenerationTaskResponse reviewError(String code, String message) {
+        return new ReviewGenerationTaskResponse("", "", "", "", code, message);
+    }
+
+
+    private ProductIngestResult ingestRunProducts(GenerationTaskEntity task) {
+        int total = 0;
+        int validated = 0;
+        try {
+            for (AgentArtifactMessage artifact : agentRunClient.listRunArtifacts(task.getUserId(), task.getRunId())) {
+                if (!isRunOutputCsv(artifact)) {
+                    continue;
+                }
+                total++;
+                byte[] bytes = agentRunClient.downloadArtifact(task.getUserId(), artifact.getArtifactId());
+                boolean ok = productionResultValidator.validate(bytes);
+                generationProductStore.put(task.getId(), String.valueOf(total), bytes, ok);
+                if (ok) {
+                    validated++;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("ingest generation products failed: task={} run={} err={}",
+                    task.getId(), task.getRunId(), e.toString());
+        }
+        return new ProductIngestResult(total, validated);
+    }
+
+    private static boolean isRunOutputCsv(AgentArtifactMessage artifact) {
+        String type = artifact.getType() == null ? "" : artifact.getType();
+        if (!ARTIFACT_TYPE_RUN_OUTPUT.equals(type)) {
+            return false;
+        }
+        String contentType = artifact.getContentType() == null ? "" : artifact.getContentType();
+        String name = artifact.getName() == null ? "" : artifact.getName();
+        return contentType.toLowerCase(Locale.ROOT).contains("csv")
+                || name.toLowerCase(Locale.ROOT).endsWith(".csv");
+    }
+
+    private static String productIncompleteMessage(String runState, ProductIngestResult ingest) {
+        return "run status " + runState + " with " + ingest.validatedCount()
+                + " validated of " + ingest.totalCount() + " csv artifacts";
+    }
+
+    private DataObjectRegistryService.RegisterCommand buildRegisterCommand(GenerationTaskEntity task, byte[] csv) {
+        Struct spec = parseSpec(task.getSpecJson());
+        String description = firstNonBlank(specString(spec, "description"), task.getTargetObjectName());
+        String coverageScope = firstNonBlank(specString(spec, "coverage_scope"), specString(spec, "coverageScope"),
+                "user-generated");
+        String frequency = firstNonBlank(specString(spec, "frequency"), "single_period");
+        List<String> primaryKey = specStringList(spec, "primary_key");
+        if (primaryKey.isEmpty()) {
+            primaryKey = specStringList(spec, "primaryKey");
+        }
+        if (primaryKey.isEmpty()) {
+            primaryKey = firstCsvHeader(csv);
+        }
+        if (primaryKey.isEmpty()) {
+            throw new IllegalArgumentException("spec_json.primary_key is blank and csv has no header");
+        }
+        List<SemanticRef> semanticRefs = specSemanticRefs(spec);
+        if (semanticRefs.isEmpty()) {
+            throw new IllegalArgumentException("spec_json.semantic_refs is required to register");
+        }
+        CoverageBounds coverage = coverageFromSpecOrCsv(spec, csv);
+        return new DataObjectRegistryService.RegisterCommand(
+                task.getTargetObjectName(),
+                description,
+                "user",
+                task.getUserId(),
+                "private",
+                semanticRefs,
+                coverageScope,
+                frequency,
+                "agent",
+                task.getId(),
+                specStringList(spec, "inputs"),
+                primaryKey,
+                blankToNull(specString(spec, "adjustment")),
+                blankToNull(specString(spec, "ccy")),
+                "csv",
+                "none",
+                coverage.start(),
+                coverage.end(),
+                csv,
+                List.of(),
+                null,
+                null);
+    }
+
+    private static Struct parseSpec(String specJson) {
+        try {
+            Struct.Builder builder = Struct.newBuilder();
+            JsonFormat.parser().ignoringUnknownFields().merge(specJson == null ? "{}" : specJson, builder);
+            return builder.build();
+        } catch (Exception e) {
+            throw new IllegalArgumentException("spec_json is not valid JSON object: " + e.getMessage());
+        }
+    }
+
+    private static CoverageBounds coverageFromSpecOrCsv(Struct spec, byte[] csv) {
+        String start = firstNonBlank(specString(spec, "coverage_start"), specString(spec, "coverageStart"));
+        String end = firstNonBlank(specString(spec, "coverage_end"), specString(spec, "coverageEnd"));
+        if (ISO_DATE.matcher(start).matches() && ISO_DATE.matcher(end).matches()) {
+            return new CoverageBounds(start, end);
+        }
+        CoverageBounds fromCsv = coverageFromCsv(csv);
+        if (fromCsv != null) {
+            return fromCsv;
+        }
+        throw new IllegalArgumentException("coverage_start and coverage_end must be YYYY-MM-DD");
+    }
+
+    private static CoverageBounds coverageFromCsv(byte[] csv) {
+        if (csv == null || csv.length == 0) {
+            return null;
+        }
+        String[] lines = new String(csv, StandardCharsets.UTF_8).split("\\R", -1);
+        if (lines.length < 2) {
+            return null;
+        }
+        String[] headers = lines[0].split(",", -1);
+        String min = null;
+        String max = null;
+        for (int i = 1; i < lines.length; i++) {
+            if (lines[i].isBlank()) {
+                continue;
+            }
+            String[] cols = lines[i].split(",", -1);
+            for (int c = 0; c < headers.length && c < cols.length; c++) {
+                String header = headers[c].trim();
+                String value = cols[c].trim();
+                String day = null;
+                if (DATE_HEADER.matcher(header).matches() && ISO_DATE.matcher(value).matches()) {
+                    day = value;
+                } else if (MS_HEADER.matcher(header).matches() && !DATE_HEADER.matcher(header).matches()) {
+                    day = eastEightDay(value);
+                }
+                if (day == null) {
+                    continue;
+                }
+                if (min == null || day.compareTo(min) < 0) {
+                    min = day;
+                }
+                if (max == null || day.compareTo(max) > 0) {
+                    max = day;
+                }
+            }
+        }
+        if (min == null || max == null) {
+            return null;
+        }
+        return new CoverageBounds(min, max);
+    }
+
+    private static String eastEightDay(String millisText) {
+        try {
+            long millis = Long.parseLong(millisText);
+            return Instant.ofEpochMilli(millis).atZone(EAST_EIGHT).toLocalDate().toString();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    private static List<String> firstCsvHeader(byte[] csv) {
+        if (csv == null || csv.length == 0) {
+            return List.of();
+        }
+        String[] lines = new String(csv, StandardCharsets.UTF_8).split("\\R", 2);
+        if (lines.length == 0 || lines[0].isBlank()) {
+            return List.of();
+        }
+        String first = lines[0].split(",", -1)[0].trim();
+        return first.isEmpty() ? List.of() : List.of(first);
+    }
+
+    private static String specString(Struct spec, String key) {
+        if (spec == null || !spec.containsFields(key)) {
+            return "";
+        }
+        return spec.getFieldsOrThrow(key).getStringValue().trim();
+    }
+
+    private static List<String> specStringList(Struct spec, String key) {
+        if (spec == null || !spec.containsFields(key)) {
+            return List.of();
+        }
+        Value value = spec.getFieldsOrThrow(key);
+        if (value.hasListValue()) {
+            List<String> out = new ArrayList<>();
+            for (Value item : value.getListValue().getValuesList()) {
+                String text = item.getStringValue().trim();
+                if (!text.isEmpty()) {
+                    out.add(text);
+                }
+            }
+            return out;
+        }
+        String text = value.getStringValue().trim();
+        return text.isEmpty() ? List.of() : List.of(text);
+    }
+
+    private static List<SemanticRef> specSemanticRefs(Struct spec) {
+        Value value = null;
+        if (spec.containsFields("semantic_refs")) {
+            value = spec.getFieldsOrThrow("semantic_refs");
+        } else if (spec.containsFields("semanticRefs")) {
+            value = spec.getFieldsOrThrow("semanticRefs");
+        }
+        if (value == null || !value.hasListValue()) {
+            return List.of();
+        }
+        ListValue list = value.getListValue();
+        List<SemanticRef> out = new ArrayList<>();
+        for (Value item : list.getValuesList()) {
+            if (!item.hasStructValue()) {
+                continue;
+            }
+            Struct ref = item.getStructValue();
+            String name = specString(ref, "name");
+            int version = (int) ref.getFieldsOrDefault("version", Value.getDefaultInstance()).getNumberValue();
+            if (!name.isBlank() && version > 0) {
+                out.add(new SemanticRef(name, version));
+            }
+        }
+        return out;
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) {
+            return "";
+        }
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        return "";
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value;
+    }
+
+    private record ProductIngestResult(int totalCount, int validatedCount) {
+        boolean cleanSuccess() {
+            return totalCount > 0 && validatedCount == totalCount;
+        }
+    }
+
+    private record CoverageBounds(String start, String end) {
     }
 
     private static GenerationTaskStatus toProtoStatus(String status) {

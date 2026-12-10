@@ -4,31 +4,31 @@ option java_multiple_files = true;
 
 package world.willfrog.datafrog.idl;
 
-// 014-data-02 生成任务受理与受控运行。
-// 本服务只覆盖创建与状态查询两段；管理员审核端点（review）归 014-data-03，不在本服务。
-// 业务失败经响应里的 error_code 字段返回可机读错误码；HTTP REST 对外入口归 014-data-06。
+// 生成任务受理与受控运行。
+// 本服务只覆盖创建与状态查询两段；管理员审核端点（review）不在本服务。
+// 业务失败经响应里的 error_code 字段返回可机读错误码；HTTP REST 对外入口由对外接口层负责。
 service GenerationTaskService {
   rpc CreateGenerationTask(CreateGenerationTaskRequest) returns (CreateGenerationTaskResponse);
   rpc GetGenerationTask(GetGenerationTaskRequest) returns (GetGenerationTaskResponse);
 }
 
 // 生成任务状态机。
-// FAILED_INCOMPLETE 本波不由 014-data-02 置位：「失败时保留成功部分并标记不完整」的正文在
-// 014-data-03，产物记录在 03 落地前不存在，该状态届时由 03 的产物保留逻辑写入。
+// FAILED_INCOMPLETE 本服务不置位：「失败时保留成功部分并标记不完整」由审核流程的
+// 产物保留逻辑写入，产物记录在审核落地前不存在。
 enum GenerationTaskStatus {
   GENERATION_TASK_STATUS_UNSPECIFIED = 0;
   ACCEPTED = 1;          // 已受理，正在拉起受控运行
   RUNNING = 2;           // 受控 Agent 运行进行中
   SUCCEEDED = 3;         // 运行成功结束
   FAILED = 4;            // 失败终态（错误码区分超时 TASK_TIMEOUT 与运行失败等）
-  FAILED_INCOMPLETE = 5; // 失败终态且保留部分成功产物（由 014-data-03 写入）
+  FAILED_INCOMPLETE = 5; // 失败终态且保留部分成功产物（由审核流程写入）
 }
 
 message CreateGenerationTaskRequest {
   // 登录态凭证，平台第一跳校验后得到用户身份；Agent 运行侧的 user_id 由平台代填。
   string session_token = 1;
-  // 任务规格里声明的目标对象名。ds_ 前缀的对象 id 要 014-data-03 审核登记后才产生，
-  // 届时由 03 的回灌登记逻辑回填关联，本字段不接收 ds_ id。
+  // 任务规格里声明的目标对象名。ds_ 前缀的对象 id 经审核登记后才产生，
+  // 审核入库后才产生 ds_ 前缀的对象编号，本字段不接收 ds_ id。
   string target_object_name = 2;
   // 任务规格 JSON：行为边界、输出格式（用户样例或平台模板库引用）、时限（timeout_seconds，必填）。
   string spec_json = 3;
@@ -60,7 +60,7 @@ message GetGenerationTaskResponse {
   GenerationTaskStatus status = 2;
   // 平台拉起的 Agent 运行编号；未拉起成功为空。
   string run_id = 3;
-  // 失败时是否有部分成功产物（014-data-03 写入，本波恒为 false）。
+  // 失败时是否有部分成功产物（由审核流程写入，当前恒为 false）。
   bool incomplete = 4;
   // 终态时的错误码（TASK_TIMEOUT / GENERATION_RUN_FAILED / GENERATION_LAUNCH_FAILED）与说明。
   string error_code = 5;

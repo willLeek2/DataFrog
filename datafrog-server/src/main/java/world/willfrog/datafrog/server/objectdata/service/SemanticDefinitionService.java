@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 @Service
 public class SemanticDefinitionService {
 
-    /** 词表口径：sd_ 的名称部分为英文下划线小写。 */
+    /** sd_ 的名称部分为英文下划线小写。 */
     private static final Pattern NAME_PATTERN = Pattern.compile("[a-z0-9_]+");
 
     private final SemanticDefinitionMapper mapper;

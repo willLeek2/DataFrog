@@ -18,13 +18,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 01304 方法目录 → 初始语义定义（18 条，D8）。
+ * 方法目录 → 初始语义定义（20 条，含基础股票日线与通用表格）。
  *
  * fail-closed：启动时先查四张元数据表是否都在（建表脚本 db/datafrog-objectstore-v1.sql
  * 由部署链路在进程启动前执行），缺表或任一 YAML 不完整都直接让启动失败——不导入一半。
  * 幂等：按 name+version 先查后插，已存在跳过，重复部署结果一致。
  *
- * 字段映射（01304 方法 spec → 语义定义）：
+ * 字段映射（方法 spec → 语义定义）：
  * name=methodId 去命名空间（末段）；version=spec 版本号的 major 段；
  * displayName/definition 原样；calculation=conventions 首个子键的 canonicalPath（缺则 narrativeTemplate）；
  * unit=outputs 逐输出「字段名=单位」分号串；scope=resolverHints.aliases 顿号串；origin=migrated。

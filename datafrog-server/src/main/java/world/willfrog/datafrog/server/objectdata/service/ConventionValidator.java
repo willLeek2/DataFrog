@@ -9,9 +9,9 @@ import java.util.List;
 import java.util.regex.Pattern;
 
 /**
- * 登记卡级约定校验（规范篇第 4-10 节【已定】条目的可机判部分）。
+ * 登记卡级约定校验（约定条目的可机判部分）。
  * 内容级约定（资产代码后缀式编码、占位符字典取值、时区毫秒口径）作用在数据行上，
- * 由生产侧（014-data-03）在写入前保证，本模块存储侧按 VARCHAR 穿透、导出时原样带出；
+ * 由生产侧在写入前保证，本模块存储侧按 VARCHAR 穿透、导出时原样带出；
  * 价格类必填复权、跨市场金额必声明币种需要内容语义才能判定，登记卡上不设机判。
  */
 @Service
@@ -19,7 +19,7 @@ public class ConventionValidator {
 
     private static final Pattern DATE = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
 
-    /** 登记卡校验；missingInputs 为调用方已查出未登记的输入对象 id（须已登记，规范篇登记卡口径）。 */
+    /** 登记卡校验；missingInputs 为调用方已查出未登记的输入对象 id（须已登记）。 */
     public void validateRegistration(DataObjectRegistryService.RegisterCommand cmd, List<String> missingInputs) {
         requireText(cmd.name(), "name 不能为空");
         requireText(cmd.description(), "description 不能为空");
@@ -36,7 +36,7 @@ public class ConventionValidator {
         }
         validateCoverage(cmd.coverageStart(), cmd.coverageEnd());
         // proto3 的 string getter 不返回 null（缺省即空串），省略参数的默认值判定必须按空串走，
-        // 否则合法的「省略 export_format / compression」会被下面的取值校验误拒（泳道 run2 实测）。
+        // 否则合法的「省略 export_format / compression」会被下面的取值校验误拒。
         String format = cmd.exportFormat() == null || cmd.exportFormat().isEmpty() ? "csv" : cmd.exportFormat();
         String compression = cmd.compression() == null || cmd.compression().isEmpty() ? "none" : cmd.compression();
         if (!"csv".equals(format)) {
@@ -52,8 +52,8 @@ public class ConventionValidator {
     }
 
     /**
-     * 断言登记校验（014-data-04，从轻）：type 必填；三类已知类型各查自己的参数；
-     * 类型字符串不做白名单——认不出的类型在求值时判不通过（既定语义），登记不拦。
+     * 断言登记校验（从轻）：type 必填；三类已知类型各查自己的参数；
+     * 类型字符串不做白名单——未识别的类型在求值时判不通过，登记不拦截。
      */
     public void validateAssertions(List<AssertionSpec> assertions) {
         if (assertions == null) {
@@ -83,7 +83,7 @@ public class ConventionValidator {
                     }
                 }
                 default -> {
-                    // 认不出的类型不在这里拒（求值时按 unknown_type 判不通过）
+                    // 未识别的类型不在这里拒绝（求值时按 unknown_type 判不通过）
                 }
             }
         }

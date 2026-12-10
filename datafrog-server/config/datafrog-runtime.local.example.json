@@ -1,6 +1,6 @@
 {
-  "_说明": "014-data-06 运行时热配置示例。本文件由 NacosConfigBridge 把 Nacos 订阅 datafrog-runtime.json 写盘生成（部署环境经 DATAFROG_RUNTIME_CONFIG_FILE 指定路径），也可手工放置调试。所有键都可缺省：键不出现 = 该项回退环境变量默认值。字符串值支持 ${ENV_NAME} 占位符。",
-  "_authPassthroughUserId": "登录态直通用户标识（014-data-02 过渡配置的热值）。写了本键（含空串）即覆盖环境变量 DATAFROG_AUTH_PASSTHROUGH_USER_ID；空串 = 一切登录态判无效。",
+  "_说明": "运行时热配置示例。生产路径由 Nacos 推送写入进程快照，不经过本文件。本文件只供手工对照键名。所有键都可缺省：键不出现 = 该项回退环境变量默认值。字符串值支持 ${ENV_NAME} 占位符。",
+  "_authPassthroughUserId": "登录态直通用户标识（过渡配置的热值）。写了本键（含空串）即覆盖环境变量 DATAFROG_AUTH_PASSTHROUGH_USER_ID；空串 = 一切登录态判无效。",
   "authPassthroughUserId": "beta-acceptance-user",
   "_qdrant": "以下三键覆盖环境变量 DATAFROG_QDRANT_HOST / DATAFROG_QDRANT_PORT / DATAFROG_QDRANT_COLLECTION。",
   "qdrantHost": "shared-qdrant",

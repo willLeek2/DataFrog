@@ -3,15 +3,15 @@ package world.willfrog.datafrog.server.semanticindex;
 import java.util.List;
 
 /**
- * 语义索引服务的显式接口（014-data-06 方案 D6）。
+ * 语义索引服务的显式接口。
  *
  * <p>语义索引 = 把数据对象的名字与描述经 embedding（把文本算成定长向量）存进 Qdrant
- * 向量库，供「按自然语言提问匹配数据对象」的语义查询使用——查询消费面是 014-data-05，
- * 本轮先把接线与写入备好。</p>
+ * 向量库，供「按自然语言提问匹配数据对象」的语义查询使用——查询消费面由语义查询功能承担，
+ * 本接口提供接线与写入。</p>
  *
  * <p>写入方是对象存储模块（server.objectdata）：登记（REGISTERED）与升版（MODIFIED）
  * 两个时机调 upsert；追加（APPENDED）只动数据覆盖日期不动描述，不重写向量；
- * 删除后的索引清理由 05 经 deleteByObjectId 接走，01 的删除路径本轮不调本接口。</p>
+ * 删除后的索引清理由删除保留策略经 deleteByObjectId 统一处理，对象删除路径不直接调用本接口。</p>
  */
 public interface SemanticIndexService {
 
@@ -28,6 +28,6 @@ public interface SemanticIndexService {
     /** 按对象 id 删除向量点；对象本就不在索引里时不算错误。 */
     void deleteByObjectId(String objectId);
 
-    /** 按自然语言文本检索相似对象，按相似度从高到低最多返回 limit 条（05 的消费面）。 */
+    /** 按自然语言文本检索相似对象，按相似度从高到低最多返回 limit 条。 */
     List<SemanticHit> search(String queryText, int limit);
 }
