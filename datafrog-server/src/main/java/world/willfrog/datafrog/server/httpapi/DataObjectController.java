@@ -54,7 +54,7 @@ import java.util.Locale;
 /**
  * 数据对象的 HTTP 入口：列表、详情、删除、导出、分片下载。进程内直调对象存储服务（不经 Dubbo）。
  *
- * 应答原则：信封 ok=true 透出 proto 转 JSON 的业务字段，ok=false 按方案映射表落成
+ * 应答原则：信封 ok=true 透出 proto 转 JSON 的业务字段，ok=false 按 ErrorMapping 落成
  * problem+json。列表、详情、导出、下载走可读判定；删除与申请公开走属主可写。
  *
  * total 的取舍：proto 列表应答是有意设计的纯分页枚举（不带总数），HTTP 列表另经服务层
@@ -176,7 +176,7 @@ public class DataObjectController {
         return body;
     }
 
- /** GET /data-objects/{id}：详情。不可读归 403 FORBIDDEN_VISIBILITY，与方案映射表一致。 */
+    /** GET /data-objects/{id}：详情。不可读归 403 FORBIDDEN_VISIBILITY。 */
     @GetMapping("/data-objects/{objectId}")
     public JsonNode get(@PathVariable String objectId, HttpServletRequest request) throws IOException {
         String userId = AuthContext.requireUserId(request);
@@ -219,13 +219,12 @@ public class DataObjectController {
  * 导出触发限额：每用户每日次数与同对象冷却间隔（热配置起始值
  * 50 次 / 60 秒），超限 429 RATE_LIMITED。限额判断放在可见性
  * 判定之后——不可见对象的请求连额度都不该消耗；触发即计数，导出随后成败都算一次。
- * 分片下载通道（downloadShard）的「文件不在就补一次导出」不另计触发（方案只把本
- * 端点定义为触发面）。
+ * 分片下载通道（downloadShard）的「文件不在就补一次导出」不另计触发（仅将本端点计作触发面）。
  *
- * 已知边界（接受现状）：本端点按方案字面每次触发全量重导出（清空目录重写），
+ * 已知行为说明：本端点每次触发全量重导出（清空目录重写），
  * 与下载通道的「文件已在就跳过」不完全对称；并发下「下载在读、导出清空重写」有竞态窗口，
  * 已打开句柄能读完，但「校验存在→打开」之间可能 FileNotFoundException 落成 500。
- * 窗口小、影响低，将来如需收紧再做「清单齐整就跳过重导出」。
+ * 窗口小、影响低，后续如需收紧可改为清单齐整时跳过重导出。
  */
     @GetMapping("/data-objects/{objectId}/export")
     public JsonNode export(@PathVariable String objectId,

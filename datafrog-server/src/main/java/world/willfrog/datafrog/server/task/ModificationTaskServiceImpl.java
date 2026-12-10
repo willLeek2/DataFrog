@@ -29,10 +29,9 @@ import java.util.UUID;
  * 与生成任务之间不设跨表互斥：由登记段的基准版本守卫拦截（基准版本被顶掉时任务
  * FAILED_INCOMPLETE，不升版）。
  *
- * 本轮不开远程契约：不注册 Dubbo 服务、不建 proto，HTTP 控制器
+ * 不开放远程契约：不注册 Dubbo 服务、不建 proto，HTTP 控制器
  * （ModificationTaskController）进程内直调本类；请求/应答用嵌套 record 承载，字段语义
- * 与生成任务的 proto 消息一一对应。以后真出现跨进程调用再补契约，补的时候不改已验收的
- * HTTP 字段名。
+ * 与生成任务的 proto 消息一一对应。后续如需跨进程调用再补契约，保持现有 HTTP 字段名不变。
  *
  * 规格 JSON 的键在生成任务约定（instruction、output_format、timeout_seconds、model）之外
  * 新增三个：base_object_id（必填）、base_version（选填，缺省为对象当前版本）、

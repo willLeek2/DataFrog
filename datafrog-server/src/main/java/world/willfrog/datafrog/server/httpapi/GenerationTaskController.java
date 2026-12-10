@@ -29,7 +29,7 @@ import java.io.IOException;
  *
  * 应答原则：生成任务的 proto 消息原样转 JSON 透出（JsonFormat，proto 的标准 JSON 映射工具：
  * 字段名 camelCase、int64 按规范输出字符串形态、默认值字段省略）；error_code 非空时
- * 不透业务字段，按方案映射表落成 problem+json。
+ * 不透业务字段，按 ErrorMapping 落成 problem+json。
  *
  * 身份的取舍：请求体不接收 session_token（客户端带了也忽略），一律用过滤器认证后
  * 存下的原始 token 回填——身份以服务端校验结果为准，不让客户端自报。

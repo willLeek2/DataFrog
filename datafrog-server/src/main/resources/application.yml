@@ -65,9 +65,9 @@ datafrog:
   lane:
     # HTTP 入口是否绑定请求头里的流量范围编号。缺省关闭；测试环境由运维设为 true。
     entry-enabled: ${AF_LANE_ENTRY_ENABLED:false}
-  # 过渡配置：主仓库鉴权校验 provider 落地前，本项为空（默认）时一切登录态判无效，
-  # 受理链路在第一跳拦下；未接入真实鉴权的环境可设为验收用户标识，任何非空 session_token 视为该用户通过。
-  # 经热配置桥改为热配置优先、本环境变量在热配置缺键时回退（见下方 config.nacos）。
+  # 本地回退鉴权配置：本项为空（默认）时一切登录态判无效，
+  # 受理入口在第一跳拦下；未接入真实鉴权的环境可设为测试用户标识，任何非空 session_token 视为该用户通过。
+  # 热配置优先、本环境变量在热配置缺键时回退（见下方 config.nacos）。
   auth:
     passthrough-user-id: ${DATAFROG_AUTH_PASSTHROUGH_USER_ID:}
   # 语义索引接线（server.semanticindex 包）。Qdrant 复用 alphafrog 共享实例

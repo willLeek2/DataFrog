@@ -30,8 +30,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * object_id 对应对象不是 ACTIVE 的逐个 deleteByObjectId——覆盖删除时同步摘除上线前的
  * 历史残留与摘除失败的漏网。
  *
- * 并发防护用进程内原子标志：重复触发应答 409 REBUILD_IN_PROGRESS；不加分布式锁
- * （单实例部署，方案如实写明）。
+ * 并发防护用进程内原子标志：重复触发应答 409 REBUILD_IN_PROGRESS；单实例部署不加分布式锁。
  */
 @Component
 public class SemanticIndexRebuildService {

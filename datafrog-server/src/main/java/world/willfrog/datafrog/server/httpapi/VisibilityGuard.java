@@ -35,7 +35,7 @@ public class VisibilityGuard {
         return "system".equals(sourceType);
     }
 
-    /** 删除、申请公开前的属主可写判定：不可写即 403，对应方案映射表的 FORBIDDEN_VISIBILITY。 */
+    /** 删除、申请公开前的属主可写判定：不可写即 403 FORBIDDEN_VISIBILITY。 */
     public void requireVisible(String owner, String userId) {
         if (!isVisible(owner, userId)) {
             throw new ApiException(HttpStatus.FORBIDDEN, "FORBIDDEN_VISIBILITY", "数据对象对当前用户不可见");

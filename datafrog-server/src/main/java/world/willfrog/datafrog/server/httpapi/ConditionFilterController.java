@@ -21,9 +21,9 @@ import java.util.regex.Pattern;
  * semanticName / operator / value / 可选 timeScope{from,to}）、symbolPool（股票池）、
  * 可选 asOf（数据口径日期，缺省为各对象最新覆盖）。
  *
- * 应答两个键：hits（命中标的，每条带命中明细）与 misses（未命中标的，逐条带原因
- * 方案要求逐条如实标注，原因类别：条件不成立、对象不可用、覆盖日期不足、断言未过、
- * 挂靠对象不唯一或没有挂靠对象；不写「对象不可见」）。
+ * 应答两个键：hits（命中标的，每条带命中明细）与 misses（未命中标的，逐条如实标注原因；
+ * 原因类别：条件不成立、对象不可用、覆盖日期不足、断言未过、
+ * 挂靠对象不唯一或没有挂靠对象，不写「对象不可见」）。
  */
 @RestController
 @RequestMapping(SessionAuthFilter.API_PREFIX)
@@ -58,8 +58,7 @@ public class ConditionFilterController {
     }
 
     private void validate(ConditionFilterService.ExecuteCommand command) {
- // 需求硬性约束「只在用户明确给定的股票池内执行」：池子缺失或空直接 400，
- // 专用码 CONDITION_SCOPE_REQUIRED（方案定的码）
+        // 条件筛选只在用户明确给定的股票池内执行：池子缺失或为空时返回 400 CONDITION_SCOPE_REQUIRED
         if (command.symbolPool() == null || command.symbolPool().isEmpty()) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "CONDITION_SCOPE_REQUIRED",
                     "symbolPool 缺失或为空：条件筛选只在用户明确给定的股票池内执行");
@@ -77,8 +76,7 @@ public class ConditionFilterController {
                 throw errorMapping.invalidArgument(
                         "条件要素不完整（semanticName/operator/value 必填）: " + item);
             }
- // operator 合法域外的值不在请求级拒绝——方案写明「执行时按未命中处理」，
- // 未命中原因里如实写出不支持的算子
+            // operator 合法域外的值不在请求级拒绝，执行时按未命中处理并在未命中原因里如实写出不支持的算子
             if (item.timeScope() != null) {
                 requireDate(item.timeScope().from(), "timeScope.from");
                 requireDate(item.timeScope().to(), "timeScope.to");

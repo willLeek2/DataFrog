@@ -33,8 +33,7 @@ import java.util.List;
  * 登记失败任务标记 FAILED_INCOMPLETE，与生成任务产物入库失败的处理一致；结算不动（运行
  * 真实消耗的积分已实结，登记失败不是运行的过错）。终态不回改、如实留痕。
  *
- * 修改产物不经人工审核直接登记：需求原文对修改任务未提审核，生成任务的审核明确只受理生成
- * 任务，两个依据同向。
+ * 修改产物不经人工审核直接登记；人工审核通道仅受理生成任务。
  */
 @Service
 public class ModificationRegistrationService {
@@ -110,8 +109,7 @@ public class ModificationRegistrationService {
         } catch (ObjectStoreExceptions.ObjectNotFoundException e) {
             fail(task, ERR_BASE_SUPERSEDED, "基准对象已不存在或已删除（受理时存在），不升版");
         } catch (ObjectStoreExceptions.ExpectedBaseSupersededException e) {
- // 事务内守卫命中：任务落定的基准版本已不是当前有效版本——只有这一路用
- // 「基准版本已被替代」这个码只用于事务内守卫命中这一路
+            // 事务内守卫命中：任务落定的基准版本已不是当前有效版本，仅这一路使用「基准版本已被替代」错误码
             fail(task, ERR_BASE_SUPERSEDED, e.getMessage());
         } catch (ObjectStoreExceptions.DuplicateVersionException e) {
  // 升版前预查发现目标版本号已存在（对方事务已提交后预查才跑到）：记产物登记失败，

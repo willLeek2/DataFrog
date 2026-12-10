@@ -43,7 +43,7 @@ import java.util.concurrent.Executor;
  * 泳道增删时换绑监听器；两条全挂、事件到达时整链重解析，用一次多余的服务端查询换掉
  * 换绑状态机，并覆盖「泳道被删后回落主配置」和「泳道缺失期间主配置变更」两类事件。</p>
  *
- * <p>自 alphafrog common 模块同名类复制（多项目约定：先复制、暂不公共化），
+ * <p>自 alphafrog common 模块同名类独立维护一份副本，
  * 适配点如下：</p>
  * <ul>
  *   <li>属性前缀 alphafrog.config.nacos 改为 datafrog.config.nacos，组名默认值改为

@@ -1,7 +1,7 @@
 -- 数据对象存储模块建表脚本。
 -- 纪律：不自建迁移框架，本脚本可重复执行（IF NOT EXISTS，存在即跳过）；
 -- 部署环境在进程启动前执行本脚本；表缺失时 InitialDefinitionLoader 启动即失败、不导入一半。
--- 表前缀 datafrog_ 按运维对接文档约定。字段口径：
+-- 表前缀统一使用 datafrog_。字段约定：
 -- 数据覆盖三件（row_count、coverage_end、content_checksum）只存在版本行，登记卡读取时投影；
 -- coverage_start 登记时写入、追加不改、升版后旧行定格；part_checksums 追加只增不改。
 

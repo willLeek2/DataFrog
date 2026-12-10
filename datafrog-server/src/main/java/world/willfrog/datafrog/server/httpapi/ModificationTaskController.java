@@ -18,7 +18,7 @@ import world.willfrog.datafrog.server.task.ModificationTaskServiceImpl.GetModifi
 
 /**
  * 修改任务的 HTTP 入口：POST 创建、GET 查询。进程内直调服务实现
- * （本轮不开远程契约），形态镜像 GenerationTaskController。
+ * （不开放远程契约），形态镜像 GenerationTaskController。
  *
  * 应答原则：error_code 非空时不透业务字段，按 ErrorMapping 的修改任务映射表落成
  * problem+json；拉起失败（任务行已落库）经扩展属性带出 taskId 与 status，调用方拿得到

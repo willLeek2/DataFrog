@@ -15,21 +15,20 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 条件筛选的执行段。需求把「一句话条件解析成结构化清单、
- * 用户确认、确认后按定义查询并计算」描述成三段动作，方案落成两个端点，本类承担执行端点的
- * 求值；解析端点要新增大模型聊天调用，编码，与本段互不阻塞。
+ * 条件筛选的执行段。本类承担执行端点的求值；自然语言解析端点独立于本类，
+ * 当前版本不提供，与执行段互不阻塞。
  *
- * 执行语义按方案五条：
+ * 执行语义：
  * - 语义名找对象用字段等值匹配（filter_field_name 同一条 SQL），不是名字前缀；
  * 同一个数据对象在一次执行里只读取一次内容，再在读到的内容上对整个股票池求值。
  * - 一个语义名挂到多个对当前用户可见的对象时，相关标的未命中，原因「挂靠对象不唯一」。
  * - 缺省日期用该对象的 coverage_end；断言未过或覆盖不到该日期的未命中，
  * 不把有空洞的日子当成有值。
- * - 算子本轮写死一组：等于、大于、大于等于、小于、小于等于；清单外的算子按未命中处理。
+ * - 算子支持固定一组：等于、大于、大于等于、小于、小于等于；清单外的算子按未命中处理。
  * - 可见性逐对象生效。未命中原因不写「对象不可见」，与「没有挂靠对象」同一句表述，
  * 调用方无法拿股票池探测对象是否存在。
  *
- * 方案没逐字写到的读法：
+ * 约定细节：
  * - 列映射：semantic_name 与数据的列名等值——parquet 列名即写入时 CSV 表头列名
  * （writePart 原样保留），与「语义定义就是字段级语义单元」一致。
  * - 标的列：对象登记的主键首列（对象存储既有字段，不自造列名约定）；主键空或首列不在
@@ -47,7 +46,7 @@ public class ConditionFilterService {
 
     private static final Logger log = LoggerFactory.getLogger(ConditionFilterService.class);
 
- /** 本轮写死的五个算子（方案原文写法，中文词）。 */
+    /** 支持的五个比较算子（中文词）。 */
     private static final String OP_EQ = "等于";
     private static final String OP_GT = "大于";
     private static final String OP_GTE = "大于等于";
@@ -94,11 +93,10 @@ public class ConditionFilterService {
         this.visibilityGuard = visibilityGuard;
     }
 
- /**
- * 执行一次条件筛选。请求级校验（池子非空、清单非空、as_of 格式）归 controller，
- * 这里只做业务求值；所有对象级与标的级的问题都落 misses 原因，不抛 HTTP 错误
- * 「逐条如实标注」是方案对 misses 的要求。
- */
+    /**
+     * 执行一次条件筛选。请求级校验（池子非空、清单非空、as_of 格式）归 controller，
+     * 这里只做业务求值；所有对象级与标的级的问题都逐条如实落入 misses 原因，不抛 HTTP 错误。
+     */
     public ExecuteResult execute(String userId, ExecuteCommand cmd) {
  // 语义名去重解析：同一个语义名只查一次对象，结果给所有引用它的条件共用
         Map<String, ResolvedObject> resolved = new LinkedHashMap<>();
@@ -117,10 +115,10 @@ public class ConditionFilterService {
         return new ExecuteResult(List.copyOf(hits), List.copyOf(misses));
     }
 
- /**
- * 按语义名解析挂靠对象（字段等值，进程内走服务层过滤面），先过可见性再数个数：
- * 零个或多个都算解析失败。可见性滤掉的不单独表述（方案：不写「对象不可见」）。
- */
+    /**
+     * 按语义名解析挂靠对象（字段等值，进程内走服务层过滤面），先过可见性再数个数：
+     * 零个或多个都算解析失败。可见性滤掉的不单独表述（不写「对象不可见」）。
+     */
     private ResolvedObject resolveObject(String userId, String semanticName, String asOf) {
         List<DataObjectRegistryService.CardView> visible = new ArrayList<>();
         DataObjectMapper.ListFilters filters = new DataObjectMapper.ListFilters(
@@ -214,7 +212,7 @@ public class ConditionFilterService {
         String operator = item.operator();
         if (!isSupportedOperator(operator)) {
             return new EvalOutcome("条件不成立: " + item.semanticName()
-                    + " 算子不支持（本轮写死: 等于/大于/大于等于/小于/小于等于）: " + operator, null, null);
+                    + " 算子不支持（当前支持: 等于/大于/大于等于/小于/小于等于）: " + operator, null, null);
         }
         if (object.symbolColumn() == null) {
             return new EvalOutcome(item.semanticName() + ": 对象没有可用的标的列（主键首列不在数据表头）",

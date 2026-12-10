@@ -16,7 +16,7 @@ service DataObjectService {
   rpc AppendToObject(AppendToObjectRequest) returns (AppendToObjectResponse);
  // 修正升版：新版本行 ACTIVE、旧行 SUPERSEDED、台账 MODIFIED；旧版本字段组与 part 集合从此定格。
   rpc CreateNewVersion(CreateNewVersionRequest) returns (CreateNewVersionResponse);
- // 软删：台账 DELETED、对象标记不可见；物理清理等保留策略任务（当前未定义）。
+  // 软删：台账 DELETED、对象标记不可见；物理清理归保留策略定时任务统一处理。
   rpc DeleteDataObject(DeleteDataObjectRequest) returns (DeleteDataObjectResponse);
  // 读取登记卡；数据覆盖字段为当前 ACTIVE 版本行的读取时投影。
   rpc GetDataObject(GetDataObjectRequest) returns (GetDataObjectResponse);

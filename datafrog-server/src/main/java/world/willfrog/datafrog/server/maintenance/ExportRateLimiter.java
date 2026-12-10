@@ -15,8 +15,8 @@ import java.time.ZoneId;
  * datafrog.export.reexport-cooldown-seconds 默认 60）。两个默认值是热配置起始值，
  * 可通过热配置调整。
  *
- * 判定与计数都基于 datafrog_export_rate_ledger 流水表：触发前查表判断，通过即记一行
- * ——导出随后成败都算一次触发，防滥用的语义如此。限额拒绝抛
+ * 判定与计数都基于 datafrog_export_rate_ledger 流水表：触发前查表判断，通过即记一行；
+ * 导出随后成败都算一次触发，防滥用的语义如此。限额拒绝抛
  * {@link ExportRateLimitedException}，HTTP 适配层映射 429 RATE_LIMITED。
  *
  * 「每日」按东八区自然日计（平台使用者与交易日历都在东八区），不引入新配置键。

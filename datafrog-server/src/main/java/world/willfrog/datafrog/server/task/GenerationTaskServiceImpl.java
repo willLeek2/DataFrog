@@ -57,7 +57,7 @@ public class GenerationTaskServiceImpl extends GenerationTaskServiceImplBase {
 
     private static final Logger log = LoggerFactory.getLogger(GenerationTaskServiceImpl.class);
 
-    // 受理参数写为常量（本期不接热配置；预留配置键 datafrog.task.*，接入热配置时平移）。
+    // 受理参数写为常量（预留配置键 datafrog.task.*，接入热配置时平移）。
     static final int SURCHARGE_CREDITS = TaskCreditSupport.SURCHARGE_CREDITS;
     static final int PRECHARGE_CREDITS = TaskCreditSupport.PRECHARGE_CREDITS;
     /** ACCEPTED 态任务的拉起宽限：超过此时长仍未写 run_id 视为创建途中进程死亡，惰性置失败终态并回补。 */

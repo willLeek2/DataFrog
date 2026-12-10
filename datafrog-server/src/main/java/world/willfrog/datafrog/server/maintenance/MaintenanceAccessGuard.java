@@ -10,9 +10,9 @@ import world.willfrog.datafrog.server.httpapi.ApiException;
  * 维护端点的名单鉴权：平台没有管理员角色，维护端点
  * （核验查询、索引重建、索引状态）用热配置名单 datafrog.maintenance.admin-user-ids
  * （逗号分隔的用户 id 清单）控制。默认空名单 = 全部关闭（403 MAINTENANCE_FORBIDDEN），
- * 验收与生产要用时经热配置组下发名单（此形态）。
+ * 生产或测试环境需要启用时经热配置组下发名单。
  *
- * 名单是热配置：改名单不用重启进程（加载器 10 秒轮询 + 事件即时重读）。
+ * 名单是热配置：改名单不用重启进程（由 Nacos 内存监听器即时刷新进程快照）。
  */
 @Component
 public class MaintenanceAccessGuard {
