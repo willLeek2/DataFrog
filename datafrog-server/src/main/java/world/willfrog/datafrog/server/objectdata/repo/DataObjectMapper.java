@@ -82,7 +82,7 @@ public interface DataObjectMapper {
             """)
     DataObjectRow lockById(@Param("id") String id);
 
- /** 软删（保留策略任务前不物理删； 保留策略联动生命周期）。deleted_at 记软删时刻。 */
+    /** 软删（保留策略任务前不物理删；保留策略联动生命周期）。deleted_at 记软删时刻。 */
     @Update("UPDATE datafrog_data_object SET status = 'DELETED', deleted_at = #{now}, updated_at = #{now} WHERE id = #{id}")
     int markDeleted(@Param("id") String id, @Param("now") long now);
 

@@ -31,6 +31,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 
 class DataObjectRegistryAppendTest {
@@ -137,6 +138,50 @@ class DataObjectRegistryAppendTest {
     }
 
     @Test
+    void parallelAppendFirstCommitFailureSecondSucceeds() throws Exception {
+        ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(activeVersion(1, OBJECT_ID + "/v1", 1, seed.rowCount()));
+        transactionManager.failNextCommit();
+
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        CountDownLatch start = new CountDownLatch(1);
+        int succeeded = 0;
+        int failed = 0;
+        try {
+            Future<DataObjectRegistryService.CardView> first = pool.submit(() -> {
+                start.await();
+                return registry.append(OBJECT_ID, APPEND_ONE_ROW, "one");
+            });
+            Future<DataObjectRegistryService.CardView> second = pool.submit(() -> {
+                start.await();
+                return registry.append(OBJECT_ID, APPEND_TWO_ROWS, "two");
+            });
+            start.countDown();
+            for (Future<DataObjectRegistryService.CardView> future : List.of(first, second)) {
+                try {
+                    future.get(60, TimeUnit.SECONDS);
+                    succeeded++;
+                } catch (java.util.concurrent.ExecutionException ex) {
+                    failed++;
+                    assertTrue(ex.getCause() instanceof org.springframework.transaction.TransactionSystemException
+                            || ex.getCause() instanceof IllegalStateException);
+                }
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertEquals(1, succeeded);
+        assertEquals(1, failed);
+        List<String> parts = store.listPartFileNames(OBJECT_ID + "/v1");
+        assertEquals(List.of("part-000001.parquet", "part-000002.parquet"), parts);
+        assertEquals(2, versionMapper.activePartCount());
+        DataObjectRegistryService.CardView card = registry.get(OBJECT_ID);
+        assertTrue(card.rowCount() == seed.rowCount() + 1 || card.rowCount() == seed.rowCount() + 2);
+    }
+
+    @Test
     void appendCommitFailureDoesNotLeaveUnrecordedPart() {
         ContentStorageService.PendingPart seed = store.writePendingPart(SEED_CSV);
         store.commitPart(OBJECT_ID + "/v1", seed, 1);
@@ -180,7 +225,7 @@ class DataObjectRegistryAppendTest {
         }
 
         @Override
-        public TransactionStatus getTransaction(TransactionDefinition definition) throws TransactionException {
+        public synchronized TransactionStatus getTransaction(TransactionDefinition definition) throws TransactionException {
             if (failNextCommit) {
                 versionMapper.snapshot();
             }
@@ -188,7 +233,7 @@ class DataObjectRegistryAppendTest {
         }
 
         @Override
-        public void commit(TransactionStatus status) throws TransactionException {
+        public synchronized void commit(TransactionStatus status) throws TransactionException {
             if (failNextCommit) {
                 failNextCommit = false;
                 versionMapper.restoreSnapshot();

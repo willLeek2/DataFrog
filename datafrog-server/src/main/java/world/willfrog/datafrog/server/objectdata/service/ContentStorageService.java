@@ -3,6 +3,8 @@ package world.willfrog.datafrog.server.objectdata.service;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.duckdb.DuckDBConnection;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import world.willfrog.datafrog.server.objectdata.service.ObjectStoreExceptions.ConventionViolationException;
@@ -57,6 +59,8 @@ import java.util.zip.ZipOutputStream;
 @Service
 public class ContentStorageService {
 
+    private static final Logger log = LoggerFactory.getLogger(ContentStorageService.class);
+
     static final long EXPORT_SHARD_MAX_ROWS = 1_000_000L;
     static final String DUCKDB_MEMORY_LIMIT = "512MB";
 
@@ -92,6 +96,7 @@ public class ContentStorageService {
                     throw new IllegalStateException("数据根与进程工作目录在同一 FileStore: " + root);
                 }
             }
+            log.info("数据根与暂存目录同卷核验通过: {}", root);
         } catch (IOException e) {
             throw new IllegalStateException("校验数据根 FileStore 失败: " + dataRoot, e);
         }
