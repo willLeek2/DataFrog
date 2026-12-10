@@ -1,8 +1,10 @@
 package world.willfrog.datafrog.server.rpc;
 
 import com.google.protobuf.ByteString;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 import world.willfrog.datafrog.idl.ErrorCode;
 import world.willfrog.datafrog.idl.Frequency;
@@ -20,6 +22,7 @@ import world.willfrog.datafrog.server.objectdata.service.DataObjectRegistryServi
 import world.willfrog.datafrog.server.objectdata.service.SemanticDefinitionService;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,24 +37,25 @@ class DataObjectServiceRegisterFillTest {
     private static final byte[] TOOL_CSV =
             "trade_date,ts_code,close\n2024-01-01,000001.SZ,10\n2024-01-02,000001.SZ,11\n"
                     .getBytes(StandardCharsets.UTF_8);
+    private static final byte[] MILLIS_TOOL_CSV =
+            ("ts_code,trade_date,close,amount,vol\n"
+                    + "000300.SH,1780243200000,4844.2556,1780243200000,20260601\n"
+                    + "000300.SH,1782230400000,4943.0197,1782230400000,20260624\n")
+                    .getBytes(StandardCharsets.UTF_8);
     private static final byte[] QUOTED_CSV =
             "\"Last, First\",age\n\"Smith, John\",1\n".getBytes(StandardCharsets.UTF_8);
 
+    @TempDir
+    Path dataRoot;
+
+    private ContentStorageService store;
     private DataObjectRegistryService registry;
     private DataObjectServiceImpl service;
 
     @BeforeEach
     void setUp() {
+        store = new ContentStorageService(dataRoot.toString(), false);
         registry = mock(DataObjectRegistryService.class);
-        ContentStorageService store = mock(ContentStorageService.class);
-        when(store.inspectCsvDates(any())).thenAnswer(inv -> {
-            byte[] csv = inv.getArgument(0);
-            String text = new String(csv, StandardCharsets.UTF_8);
-            if (text.contains("trade_date")) {
-                return new ContentStorageService.CsvDateOverview(2, List.of("trade_date"), "2024-01-01", "2024-01-02");
-            }
-            return new ContentStorageService.CsvDateOverview(1, List.of(), null, null);
-        });
         service = new DataObjectServiceImpl(registry, mock(SemanticDefinitionService.class),
                 new ArchiveFillService(store));
         when(registry.register(any())).thenAnswer(inv -> {
@@ -79,6 +83,20 @@ class DataObjectServiceRegisterFillTest {
         assertEquals("user", cmd.sourceType());
         assertEquals("private", cmd.visibility());
         assertEquals("agent", cmd.genMethod());
+    }
+
+    @Test
+    void toolShapedEpochMillisCsvDerivesDailyCoverageRange() {
+        RegisterDataObjectResponse response = service.registerDataObject(toolRequest(MILLIS_TOOL_CSV));
+        assertTrue(response.getResult().getOk());
+        ArgumentCaptor<DataObjectRegistryService.RegisterCommand> captor =
+                ArgumentCaptor.forClass(DataObjectRegistryService.RegisterCommand.class);
+        org.mockito.Mockito.verify(registry).register(captor.capture());
+        DataObjectRegistryService.RegisterCommand cmd = captor.getValue();
+        assertEquals("generic_table", cmd.semanticRefs().get(0).name());
+        assertEquals("2026-06-01", cmd.coverageStart());
+        assertEquals("2026-06-24", cmd.coverageEnd());
+        assertEquals("daily", cmd.frequency());
     }
 
     @Test

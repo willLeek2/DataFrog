@@ -23,6 +23,12 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.format.ResolverStyle;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -49,8 +55,8 @@ import java.util.zip.ZipOutputStream;
  * 导出 aggregate_checksum = 导出分片逐片解压、按文件名升序依序拼接的 sha256
  * （与版本行 checksum 公式相同、文件集不同，不必相等）。
  *
- * 导出：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列（YYYY-MM-DD）自动附
- * YYYYMMDD 伴随列；单文件超上限则分片，每片独立带表头；声明 zip 时逐片打 zip；
+ * 导出：UTF-8、RFC 4180、首行表头、LF、无 BOM；日期样列自动附
+ * YYYYMMDD 伴随列（若原表头已有同名伴随列则跳过）；单文件超上限则分片，每片独立带表头；声明 zip 时逐片打 zip；
  * 另附字段说明附表。单片上限 100 万数据行（表头不算一行），写出到临时目录后原子替换对外目录。
  *
  * DuckDB 进程内持有一根根连接，内存上限 512MB；每次查询 duplicate() 派生线程私有连接，用完关闭。
@@ -64,7 +70,16 @@ public class ContentStorageService {
     static final long EXPORT_SHARD_MAX_ROWS = 1_000_000L;
     static final String DUCKDB_MEMORY_LIMIT = "512MB";
 
-    private static final Pattern DATE_PATTERN = Pattern.compile("\\d{4}-\\d{2}-\\d{2}");
+    private static final Pattern DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern COMPACT_DATE_PATTERN = Pattern.compile("^\\d{8}$");
+    private static final Pattern EPOCH_MILLIS_PATTERN = Pattern.compile("^\\d{13}$");
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
+    private static final DateTimeFormatter ISO_DATE_FORMAT =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd").withResolverStyle(ResolverStyle.STRICT);
+    private static final DateTimeFormatter COMPACT_DATE_FORMAT =
+            DateTimeFormatter.ofPattern("uuuuMMdd").withResolverStyle(ResolverStyle.STRICT);
+    private static final int MIN_EPOCH_YEAR = 1970;
+    private static final int MAX_EPOCH_YEAR = 2100;
     private static final Pattern PART_FILE = Pattern.compile("^part-\\d{6}\\.parquet$");
     private static final String STAGING_DIR = ".incoming";
 
@@ -271,7 +286,7 @@ public class ContentStorageService {
         try (Connection conn = duckdb()) {
             String max = null;
             for (String col : dateLikeColumns(conn, "read_parquet(" + sqlString(part) + ")")) {
-                String v = queryString(conn, "SELECT max(try_cast(" + ident(col) + " AS DATE))::VARCHAR FROM read_parquet("
+                String v = queryString(conn, "SELECT max(" + normalizedDateSql(ident(col)) + ")::VARCHAR FROM read_parquet("
                         + sqlString(part) + ")");
                 if (v != null && (max == null || v.compareTo(max) > 0)) {
                     max = v;
@@ -330,8 +345,9 @@ public class ContentStorageService {
             String min = null;
             String max = null;
             for (String col : dateColumns) {
-                String lo = queryString(conn, "SELECT min(try_cast(" + ident(col) + " AS DATE))::VARCHAR FROM " + relation);
-                String hi = queryString(conn, "SELECT max(try_cast(" + ident(col) + " AS DATE))::VARCHAR FROM " + relation);
+                String normalized = normalizedDateSql(ident(col));
+                String lo = queryString(conn, "SELECT min(" + normalized + ")::VARCHAR FROM " + relation);
+                String hi = queryString(conn, "SELECT max(" + normalized + ")::VARCHAR FROM " + relation);
                 if (lo != null && (min == null || lo.compareTo(min) < 0)) {
                     min = lo;
                 }
@@ -571,9 +587,13 @@ public class ContentStorageService {
         }
     }
 
- /** 导出 SELECT：原列 + 日期样列的 YYYYMMDD 伴随列。 */
+    /** 导出 SELECT：原列 + 日期样列的 YYYYMMDD 伴随列（若原表头已有同名伴随列则跳过）。 */
     private String exportSelect(Connection conn, String parquetList) throws SQLException {
         List<String> columns = columnNames(conn, "SELECT * FROM read_parquet(" + parquetList + ")");
+        Set<String> existingLower = new HashSet<>();
+        for (String col : columns) {
+            existingLower.add(col.toLowerCase(Locale.ROOT));
+        }
         Set<String> dateCols = new HashSet<>(dateLikeColumns(conn, "read_parquet(" + parquetList + ")"));
         StringBuilder sb = new StringBuilder("SELECT ");
         for (int i = 0; i < columns.size(); i++) {
@@ -582,9 +602,10 @@ public class ContentStorageService {
                 sb.append(", ");
             }
             sb.append(ident(col));
-            if (dateCols.contains(col)) {
-                sb.append(", strftime(try_cast(").append(ident(col)).append(" AS DATE), '%Y%m%d') AS ")
-                        .append(ident(col + "_yyyymmdd"));
+            String companion = col + "_yyyymmdd";
+            if (dateCols.contains(col) && !existingLower.contains(companion.toLowerCase(Locale.ROOT))) {
+                sb.append(", strftime(").append(normalizedDateSql(ident(col))).append(", '%Y%m%d') AS ")
+                        .append(ident(companion));
             }
         }
         return sb.append(" FROM read_parquet(").append(parquetList).append(")").toString();
@@ -673,10 +694,10 @@ public class ContentStorageService {
     private static String normalizedDateSql(String dateIdent) {
         String text = "trim(CAST(" + dateIdent + " AS VARCHAR))";
         return "COALESCE("
-                + "TRY_CAST(" + text + " AS DATE), "
-                + "CASE WHEN length(" + text + ") = 8 THEN TRY_CAST(strptime(" + text + ", '%Y%m%d') AS DATE) END, "
-                + "CASE WHEN length(" + text + ") = 13 THEN CAST(timezone('Asia/Shanghai', to_timestamp("
-                + "TRY_CAST(" + text + " AS BIGINT) / 1000.0)) AS DATE) END"
+                + "CASE WHEN regexp_matches(" + text + ", '^[0-9]{4}-[0-9]{2}-[0-9]{2}$') THEN TRY_CAST(" + text + " AS DATE) END, "
+                + "CASE WHEN regexp_matches(" + text + ", '^[0-9]{8}$') THEN CAST(try_strptime(" + text + ", '%Y%m%d') AS DATE) END, "
+                + "CASE WHEN regexp_matches(" + text + ", '^[0-9]{13}$') AND TRY_CAST(" + text + " AS BIGINT) <= 4133951999999 "
+                + "THEN CAST(timezone('Asia/Shanghai', to_timestamp(TRY_CAST(" + text + " AS BIGINT) / 1000.0)) AS DATE) END"
                 + ")";
     }
 
@@ -774,7 +795,11 @@ public class ContentStorageService {
         return names;
     }
 
- /** 日期样列：抽样 100 行，非空值全部形如 YYYY-MM-DD 且至少一个非空的列。parquetSource 是 read_parquet(...) 表达式。 */
+    /**
+     * 日期样列识别：抽样前 100 行，要求至少存在 1 个非空非空白值，且抽样到的全部非空非空白值均合法。
+     * 任意列名支持合法 YYYY-MM-DD 公历日期；列名为 date 或以 _date 结尾时额外支持合法 YYYYMMDD
+     * 与 13 位纯数字毫秒时间戳（按东八区换算且年份在 1970 至 2100 之间），避免数值指标列被误判。
+     */
     private List<String> dateLikeColumns(Connection conn, String parquetSource) throws SQLException {
         String from = parquetSource;
         List<String> columns = columnNames(conn, "SELECT * FROM " + from);
@@ -792,23 +817,73 @@ public class ContentStorageService {
         }
         List<String> dateCols = new ArrayList<>();
         for (int i = 0; i < columns.size(); i++) {
-            boolean anyNonNull = false;
+            boolean dateNamed = isDateNamedColumn(columns.get(i));
+            boolean anyNonBlank = false;
             boolean allMatch = true;
             for (String v : sample.get(i)) {
-                if (v == null) {
+                if (v == null || v.isBlank()) {
                     continue;
                 }
-                anyNonNull = true;
-                if (!DATE_PATTERN.matcher(v).matches()) {
+                anyNonBlank = true;
+                String trimmed = v.trim();
+                boolean valid = dateNamed
+                        ? (isValidIsoDate(trimmed) || isValidCompactDate(trimmed) || isValidEpochMillis(trimmed))
+                        : isValidIsoDate(trimmed);
+                if (!valid) {
                     allMatch = false;
                     break;
                 }
             }
-            if (anyNonNull && allMatch) {
+            if (anyNonBlank && allMatch) {
                 dateCols.add(columns.get(i));
             }
         }
         return dateCols;
+    }
+
+    private static boolean isDateNamedColumn(String columnName) {
+        if (columnName == null) {
+            return false;
+        }
+        String lower = columnName.trim().toLowerCase(Locale.ROOT);
+        return "date".equals(lower) || lower.endsWith("_date");
+    }
+
+    private static boolean isValidIsoDate(String trimmed) {
+        if (!DATE_PATTERN.matcher(trimmed).matches()) {
+            return false;
+        }
+        try {
+            LocalDate.parse(trimmed, ISO_DATE_FORMAT);
+            return true;
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    private static boolean isValidCompactDate(String trimmed) {
+        if (!COMPACT_DATE_PATTERN.matcher(trimmed).matches()) {
+            return false;
+        }
+        try {
+            LocalDate.parse(trimmed, COMPACT_DATE_FORMAT);
+            return true;
+        } catch (DateTimeParseException e) {
+            return false;
+        }
+    }
+
+    private static boolean isValidEpochMillis(String trimmed) {
+        if (!EPOCH_MILLIS_PATTERN.matcher(trimmed).matches()) {
+            return false;
+        }
+        try {
+            long millis = Long.parseLong(trimmed);
+            int year = Instant.ofEpochMilli(millis).atZone(SHANGHAI).toLocalDate().getYear();
+            return year >= MIN_EPOCH_YEAR && year <= MAX_EPOCH_YEAR;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private static Path writeTempCsv(byte[] content) {

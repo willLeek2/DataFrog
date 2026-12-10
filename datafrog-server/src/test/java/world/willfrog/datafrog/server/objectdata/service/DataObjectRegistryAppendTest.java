@@ -194,6 +194,52 @@ class DataObjectRegistryAppendTest {
         assertEquals(1, versionMapper.activePartCount());
     }
 
+    @Test
+    void appendAdvancesCoverageEndForEpochMillisAndIgnoresNumericMetrics() {
+        byte[] millisSeed = "trade_date,amount,vol\n1780243200000,1798732800000,20261231\n"
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] millisAppend = "trade_date,amount,vol\n1782230400000,1798732800000,20261231\n"
+                .getBytes(StandardCharsets.UTF_8);
+        ContentStorageService.PendingPart seed = store.writePendingPart(millisSeed);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(new DataObjectVersionRow(
+                OBJECT_ID, 1, "", null, "2026-06-01", OBJECT_ID + "/v1", 1, "[]",
+                seed.rowCount(), "2026-06-01", "checksum", null, null, "ACTIVE", 1L, 1L, null));
+
+        DataObjectRegistryService.CardView afterMillis = registry.append(OBJECT_ID, millisAppend, "millis-append");
+        assertEquals("2026-06-24", afterMillis.coverageEnd());
+    }
+
+    @Test
+    void appendAdvancesCoverageEndForCompactDateAndIgnoresNumericMetrics() {
+        byte[] compactSeed = "end_date,amount,vol\n20260331,1798732800000,20261231\n"
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] compactAppend = "end_date,amount,vol\n20260630,1798732800000,20261231\n"
+                .getBytes(StandardCharsets.UTF_8);
+        ContentStorageService.PendingPart seed = store.writePendingPart(compactSeed);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(new DataObjectVersionRow(
+                OBJECT_ID, 1, "", null, "2026-03-31", OBJECT_ID + "/v1", 1, "[]",
+                seed.rowCount(), "2026-03-31", "checksum", null, null, "ACTIVE", 1L, 1L, null));
+
+        DataObjectRegistryService.CardView afterCompact = registry.append(OBJECT_ID, compactAppend, "compact-append");
+        assertEquals("2026-06-30", afterCompact.coverageEnd());
+    }
+
+    @Test
+    void appendWithOnlyNumericLookalikesDoesNotAdvanceCoverageEnd() {
+        byte[] numericSeed = "amount,vol\n1780243200000,20260601\n".getBytes(StandardCharsets.UTF_8);
+        byte[] numericAppend = "amount,vol\n1798732800000,20261231\n".getBytes(StandardCharsets.UTF_8);
+        ContentStorageService.PendingPart seed = store.writePendingPart(numericSeed);
+        store.commitPart(OBJECT_ID + "/v1", seed, 1);
+        versionMapper.setActive(new DataObjectVersionRow(
+                OBJECT_ID, 1, "", null, "2026-06-01", OBJECT_ID + "/v1", 1, "[]",
+                seed.rowCount(), "2026-06-01", "checksum", null, null, "ACTIVE", 1L, 1L, null));
+
+        DataObjectRegistryService.CardView afterNumeric = registry.append(OBJECT_ID, numericAppend, "numeric-only");
+        assertEquals("2026-06-01", afterNumeric.coverageEnd());
+    }
+
     private static DataObjectRow objectRow(String genTask) {
         return new DataObjectRow(
                 OBJECT_ID, "append-object", "parallel append fixture", "user", "owner-1", "private",
