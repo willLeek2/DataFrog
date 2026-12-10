@@ -202,6 +202,64 @@ class ContentStorageServiceTest {
         assertTrue(lines2.get(1).startsWith("000001.SZ,20260331,20260331,20260331"));
     }
 
+    @Test
+    void invalidCompactDateAfterRow100DoesNotThrowAcrossInspectMaxAndExport() throws Exception {
+        StringBuilder sb = new StringBuilder("ts_code,end_date,revenue\n");
+        for (int i = 0; i < 100; i++) {
+            sb.append("000001.SZ,").append(i % 2 == 0 ? "20260331" : "20260630").append(",").append(1000 + i).append("\n");
+        }
+        sb.append("000001.SZ,20230230,9999\n");
+        byte[] csv = sb.toString().getBytes(StandardCharsets.UTF_8);
+
+        ContentStorageService.CsvDateOverview overview = store.inspectCsvDates(csv);
+        assertEquals(101L, overview.rowCount());
+        assertEquals(List.of("end_date"), overview.dateColumns());
+        assertEquals("2026-03-31", overview.minDate());
+        assertEquals("2026-06-30", overview.maxDate());
+
+        ContentStorageService.PendingPart pending = store.writePendingPart(csv);
+        store.commitPart("obj-row101-invalid/v1", pending, 1);
+        assertEquals("2026-06-30", store.maxDateInPart("obj-row101-invalid/v1", "part-000001.parquet"));
+
+        ContentStorageService.ExportResult export =
+                store.exportCsv("obj-row101-invalid", 1, "obj-row101-invalid/v1", "csv", "none");
+        Path exportedFile = Path.of(export.exportDir()).resolve(export.shards().get(0).fileName());
+        List<String> lines = Files.readAllLines(exportedFile, StandardCharsets.UTF_8);
+        assertEquals(102, lines.size());
+        assertEquals("ts_code,end_date,end_date_yyyymmdd,revenue", lines.get(0));
+        assertEquals("000001.SZ,20260331,20260331,1000", lines.get(1));
+        assertEquals("000001.SZ,20230230,,9999", lines.get(101));
+    }
+
+    @Test
+    void mixedDateFormatsInSameTradeDateColumnWorkAcrossInspectMaxAndExport() throws Exception {
+        byte[] csv = """
+                ts_code,trade_date,close
+                000300.SH,2026-05-29,4800.0
+                000300.SH,20260601,4844.2556
+                000300.SH,1782230400000,4943.0197
+                """.getBytes(StandardCharsets.UTF_8);
+
+        ContentStorageService.CsvDateOverview overview = store.inspectCsvDates(csv);
+        assertEquals(3L, overview.rowCount());
+        assertEquals(List.of("trade_date"), overview.dateColumns());
+        assertEquals("2026-05-29", overview.minDate());
+        assertEquals("2026-06-24", overview.maxDate());
+
+        ContentStorageService.PendingPart pending = store.writePendingPart(csv);
+        store.commitPart("obj-mixed-date/v1", pending, 1);
+        assertEquals("2026-06-24", store.maxDateInPart("obj-mixed-date/v1", "part-000001.parquet"));
+
+        ContentStorageService.ExportResult export =
+                store.exportCsv("obj-mixed-date", 1, "obj-mixed-date/v1", "csv", "none");
+        Path exportedFile = Path.of(export.exportDir()).resolve(export.shards().get(0).fileName());
+        List<String> lines = Files.readAllLines(exportedFile, StandardCharsets.UTF_8);
+        assertEquals("ts_code,trade_date,trade_date_yyyymmdd,close", lines.get(0));
+        assertEquals("000300.SH,2026-05-29,20260529,4800.0", lines.get(1));
+        assertEquals("000300.SH,20260601,20260601,4844.2556", lines.get(2));
+        assertEquals("000300.SH,1782230400000,20260624,4943.0197", lines.get(3));
+    }
+
     private static long countHits(ContentStorageService.ConditionEval hit) {
         return hit.value() == null ? 0 : 1;
     }
